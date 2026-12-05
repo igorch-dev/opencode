@@ -33,9 +33,19 @@ jobs:
           if ! git merge-base --is-ancestor "$upstream" HEAD; then
             # Upstream cuts sibling release tags that are not direct ancestors of each other, so find the
             # last stable release tag merged into this branch to distinguish fork changes from upstream churn.
-            git fetch --tags https://github.com/anomalyco/opencode.git 'refs/tags/v[0-9]*.[0-9]*.[0-9]*:refs/tags/v[0-9]*.[0-9]*.[0-9]*' || true
+            git fetch --force https://github.com/anomalyco/opencode.git 'refs/tags/v*:refs/tags/v*' || true
             prev_tag=$(git tag --merged HEAD 'v[0-9]*.[0-9]*.[0-9]*' | sort -V | tail -n 1 || true)
-            prev_base=$(git rev-parse "${prev_tag}^{commit}" 2>/dev/null || git merge-base HEAD "$upstream")
+            prev_base=""
+            if [[ -n "$prev_tag" ]]; then
+              prev_base=$(git rev-parse --verify "${prev_tag}^{commit}" 2>/dev/null || true)
+            fi
+            if [[ -z "$prev_base" ]]; then
+              prev_base=$(git log --merges --grep='^chore: merge upstream v' -n 1 --format='%P' HEAD | awk '{print $2}')
+            fi
+            if [[ -z "$prev_base" ]]; then
+              prev_base=$(git merge-base HEAD "$upstream")
+            fi
+            test -n "$prev_base" && test "$prev_base" != "$(git rev-parse HEAD)"
 
             git config user.name 'github-actions[bot]'
             git config user.email '41898282+github-actions[bot]@users.noreply.github.com'

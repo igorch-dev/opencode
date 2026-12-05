@@ -17,6 +17,7 @@ import { generateThinkingSyntax } from "./thinking-syntax"
 import { canonicalToolName } from "../../util/tool-display"
 import { useSessionLinks } from "../../ui/session-link"
 import { clickedLink } from "../../ui/link"
+import { useInlineMath } from "../../ui/inline-math"
 import { useFindHighlight } from "./find-view"
 
 export const INLINE_TOOL_ICON_WIDTH = 2
@@ -227,6 +228,7 @@ export function TextPart(props: {
   const { currentSyntax: syntax } = useThemes()
   const plugins = usePlugin()
   const links = useSessionLinks()
+  const math = useInlineMath()
   const find = useFindHighlight(() => ({
     messageID: props.message.id,
     partID: props.partID,
@@ -248,6 +250,7 @@ export function TextPart(props: {
         <markdown
           ref={(renderable) => {
             links(renderable)
+            math(renderable)
             find(renderable)
           }}
           syntaxStyle={syntax()}
