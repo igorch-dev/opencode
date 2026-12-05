@@ -46,13 +46,13 @@ jobs:
           import os, subprocess, sys, tempfile
 
           prev_base, upstream, *gen_prefixes = sys.argv[1:]
-          keep_workflows = {
-              ".github/workflows/question-history-release.yml",
-              ".github/workflows/sync-stable.yml",
-          }
 
           def exists_at(ref: str, path: str) -> bool:
               return subprocess.run(["git", "cat-file", "-e", f"{ref}:{path}"], capture_output=True).returncode == 0
+
+          def git_paths(*args: str) -> set[str]:
+              out = subprocess.check_output(["git", *args], text=True).splitlines()
+              return {p for p in out if p}
 
           def take_ref(ref: str, path: str) -> None:
               if exists_at(ref, path):
@@ -60,17 +60,24 @@ jobs:
               else:
                   subprocess.run(["git", "rm", "-f", "--", path], check=True)
 
-          # Keep fork-owned workflows untouched when upstream did not conflict, and take upstream for all others.
-          for path in keep_workflows:
-              take_ref("HEAD", path)
+          # Preserve .github/workflows identically to HEAD: GITHUB_TOKEN lacks `workflows`
+          # permission, so automated sync commits must never create, update, or delete workflow files.
+          head_wf = git_paths("ls-tree", "-r", "--name-only", "HEAD", "--", ".github/workflows")
+          idx_wf = git_paths("ls-files", "--", ".github/workflows")
+          for path in sorted(idx_wf - head_wf):
+              subprocess.run(["git", "rm", "-rf", "--ignore-unmatch", "--", path], check=True)
+              if os.path.exists(path):
+                  os.remove(path)
+          for path in sorted(head_wf):
+              subprocess.run(["git", "checkout", "HEAD", "--", path], check=True)
 
-          unmerged = sorted(set(subprocess.check_output(["git", "diff", "--name-only", "--diff-filter=U"], text=True).splitlines()))
+          unmerged = sorted(git_paths("diff", "--name-only", "--diff-filter=U"))
           unresolved = []
           for path in unmerged:
-              if path in keep_workflows:
+              if path.startswith(".github/workflows/"):
                   take_ref("HEAD", path)
                   continue
-              if path.startswith(".github/workflows/") or any(path.startswith(p + "/") for p in gen_prefixes):
+              if any(path.startswith(p + "/") for p in gen_prefixes):
                   take_ref(upstream, path)
                   continue
               changed_in_fork = subprocess.run(["git", "diff", "--quiet", prev_base, "HEAD", "--", path]).returncode != 0
