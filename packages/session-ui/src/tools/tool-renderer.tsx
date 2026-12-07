@@ -1650,10 +1650,21 @@ export function ToolDisplay(
   const error = createMemo(() => toolDisplayError(props))
   const stopped = createMemo(() => stoppedShell({ ...props, metadata: toolMetadata(props.metadata) }))
   const render = createMemo(() => ToolRegistry.render(props.tool) ?? GenericTool)
+  const [menuOpen, setMenuOpen] = createSignal(false)
+  const completed = () => props.status !== "streaming" && props.status !== "running"
 
   return (
     <Show when={!hideQuestion()}>
-      <div data-component="tool-part-wrapper" data-timeline-part-id={props.id}>
+      <div
+        data-component="tool-part-wrapper"
+        data-timeline-part-id={props.id}
+        data-menu-open={menuOpen() ? "" : undefined}
+      >
+        <Show when={completed() && props.tool !== "question"}>
+          <div data-slot="tool-part-actions">
+            <AssistantStepMenu onOpenChange={setMenuOpen} />
+          </div>
+        </Show>
         <Switch>
           <Match when={stopped()}>
             {(stopped) => (
