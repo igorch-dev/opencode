@@ -48,11 +48,19 @@ jobs:
       - name: Test Fork and Revert in the web/desktop session state
         working-directory: packages/app
         run: bun test src/session/fork-machine.test.ts src/session/revert-machine.test.ts
+      - name: Test Fork and Revert in session-ui
+        working-directory: packages/session-ui
+        run: bun test src/message/action-machine.test.ts src/timeline/
       - name: Test Desktop packaging and updater configuration
         working-directory: packages/desktop
         run: |
           bun run typecheck
           bun run test
+      - name: Test Desktop updater state machine
+        working-directory: packages/gui-plugins
+        run: |
+          bun run typecheck
+          bun test src/updater
       - name: Build and package CLI
         run: |
           bun run packages/cli/script/build.ts --single --skip-install

@@ -1,4 +1,5 @@
 $ErrorActionPreference = 'Stop'
+$ProgressPreference = 'SilentlyContinue'
 
 # Install or upgrade to the Question History Desktop release for Windows x64.
 # Subsequent updates are handled inside OpenCode Desktop via GitHub Releases (igorch-dev/opencode).
