@@ -21,6 +21,7 @@ const os =
   ]).get(cli.os) ?? "linux"
 
 const app = process.env.OPENCODE_DESKTOP_APP
+const directInstaller = process.env.OPENCODE_DESKTOP_INSTALLER === "1"
 
 const flags = [`--${os}`, `--${cli.cpu}`, "--publish", "never", "--config", "electron-builder.config.ts"]
 
@@ -41,7 +42,9 @@ if (app) {
 
 if (!app && os === "linux") {
   await $`bunx electron-builder ${flags}`
-  const files = (await readdir("dist")).filter((file) => /\.(AppImage|deb|rpm)$/.test(file))
+  const files = (await readdir("dist")).filter(
+    (file) => /\.(AppImage|deb|rpm|blockmap)$/.test(file) || file === "latest-linux.yml",
+  )
   await Promise.all(files.map((file) => cp(path.join("dist", file), path.join(out, file))))
 }
 
@@ -55,7 +58,15 @@ if (!app && os === "mac") {
   await $`tar -cf ${path.join(out, `opencode-desktop-mac-${cli.cpu}.app.tar`)} -C ${parent} ${bundles[0]}`
 }
 
-if (!app && os === "win") {
+if (!app && os === "win" && directInstaller) {
+  await $`bunx electron-builder ${flags}`
+  const files = (await readdir("dist")).filter(
+    (file) => /^opencode-desktop-win-.*\.exe(\.blockmap)?$/.test(file) || file === "latest.yml",
+  )
+  await Promise.all(files.map((file) => cp(path.join("dist", file), path.join(out, file))))
+}
+
+if (!app && os === "win" && !directInstaller) {
   await $`bunx electron-builder ${flags} --dir`
   const unpacked = path.join("dist", cli.cpu === "arm64" ? "win-arm64-unpacked" : "win-unpacked")
   await writeUpdateConfig(path.join(unpacked, "resources"))

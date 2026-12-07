@@ -47,12 +47,26 @@ const APP_IDS = {
   prod: "ai.opencode.desktop",
 } as const
 
+const forkVersionPattern = /^\d+\.\d+\.\d+-question\.\d+$/
+
+export function isForkReleaseVersion(version = process.env.OPENCODE_VERSION) {
+  return version !== undefined && forkVersionPattern.test(version)
+}
+
 // The update service answers a multi-range request that carries electron-updater's `Cache-Control: no-cache` with the
 // whole file instead of `multipart/byteranges`, so every differential download failed and fell back to the full
 // installer. One range per request keeps it differential.
 function updateFeed(feed: "dev" | "beta" | "latest") {
+  if (feed === "latest" && isForkReleaseVersion()) {
+    return {
+      provider: "github" as const,
+      owner: "igorch-dev",
+      repo: "opencode",
+    }
+  }
+
   return {
-    provider: "generic",
+    provider: "generic" as const,
     url: `https://opencode.ai/update/api/${feed}/desktop/opencode/`,
     channel: "latest",
     useMultipleRangeRequest: false,

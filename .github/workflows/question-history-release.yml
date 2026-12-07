@@ -48,7 +48,12 @@ jobs:
       - name: Test Fork and Revert in the web/desktop session state
         working-directory: packages/app
         run: bun test src/session/fork-machine.test.ts src/session/revert-machine.test.ts
-      - name: Build and package
+      - name: Test Desktop packaging and updater configuration
+        working-directory: packages/desktop
+        run: |
+          bun run typecheck
+          bun run test
+      - name: Build and package CLI
         run: |
           bun run packages/cli/script/build.ts --single --skip-install
           bin="$PWD/packages/cli/dist/cli-$OPENCODE_TARGET/bin"
@@ -62,7 +67,7 @@ jobs:
           else
             tar -C "$bin" -czf "artifacts/opencode-$OPENCODE_TARGET.tar.gz" opencode
           fi
-      - name: Exercise the native updater on a disposable executable
+      - name: Exercise the native CLI updater on a disposable executable
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -73,6 +78,49 @@ jobs:
           cp "packages/cli/dist/cli-$OPENCODE_TARGET/bin/$exe" "$probe/$exe"
           "$probe/$exe" upgrade "$previous"
           test "$("$probe/$exe" --version | tr -d '\r')" = "opencode $previous"
+      - name: Install Linux desktop packaging dependencies
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends rpm
+      - name: Build bundled CLI baseline for Desktop
+        env:
+          OPENCODE_TARGET: ${{ matrix.target }}-baseline
+        run: bun run packages/cli/script/build.ts --skip-install
+      - name: Build Desktop
+        working-directory: packages/desktop
+        env:
+          NODE_OPTIONS: --max-old-space-size=4096
+        run: bun run build
+      - name: Pack and verify Desktop
+        working-directory: packages/desktop
+        env:
+          OPENCODE_DESKTOP_INSTALLER: '1'
+        run: |
+          bun run pack
+          test "$(tr -d '\r\n' < resources/opencode-cli.version)" = "$OPENCODE_VERSION"
+          bun -e '
+            import { YAML } from "bun";
+            import { existsSync, readFileSync } from "node:fs";
+            import path from "node:path";
+            const win = process.env.RUNNER_OS === "Windows";
+            const unpacked = win ? "dist/win-unpacked/resources/app-update.yml" : "dist/linux-unpacked/resources/app-update.yml";
+            const feedCfg = YAML.parse(readFileSync(unpacked, "utf8")) as Record<string, unknown> | null;
+            if (!feedCfg || feedCfg.provider !== "github" || feedCfg.owner !== "igorch-dev" || feedCfg.repo !== "opencode") {
+              throw new Error("Unexpected app-update.yml: " + JSON.stringify(feedCfg));
+            }
+            const manifestName = win ? "latest.yml" : "latest-linux.yml";
+            const outDir = path.resolve("../../dist/desktop");
+            const manifest = YAML.parse(readFileSync(path.join(outDir, manifestName), "utf8")) as Record<string, unknown> | null;
+            if (!manifest || manifest.version !== process.env.OPENCODE_VERSION || !manifest.sha512 || typeof manifest.path !== "string") {
+              throw new Error("Invalid " + manifestName + ": " + JSON.stringify(manifest));
+            }
+            if (!existsSync(path.join(outDir, manifest.path))) {
+              throw new Error("Missing installer referenced by manifest: " + manifest.path);
+            }
+            if (win && !existsSync(path.join(outDir, manifest.path + ".blockmap"))) {
+              throw new Error("Missing Windows differential blockmap for " + manifest.path);
+            }
+          '
+          cp -v ../../dist/desktop/* ../../artifacts/
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: package-${{ matrix.target }}
@@ -101,11 +149,12 @@ jobs:
         run: |
           version=$(node -p "require('../package.json').version")-question.${GITHUB_RUN_NUMBER}
           tag="v$version"
-          sha256sum opencode-linux-x64.tar.gz opencode-windows-x64.zip > SHA256SUMS
+          find . -maxdepth 1 -type f ! -name SHA256SUMS -printf '%f\n' | LC_ALL=C sort | xargs sha256sum > SHA256SUMS
           if ! gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            gh release create "$tag" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --draft --title "OpenCode $version" --notes "Terminal question history with Fork and Revert. Linux x64 and Windows x64."
+            gh release create "$tag" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --draft --title "OpenCode $version" --notes "Terminal and Desktop question history with Fork and Revert. Linux x64 and Windows x64."
           fi
           if [[ $(gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft) == true ]]; then
-            gh release upload "$tag" --repo "$GITHUB_REPOSITORY" --clobber opencode-linux-x64.tar.gz opencode-windows-x64.zip SHA256SUMS
+            shopt -s nullglob
+            gh release upload "$tag" --repo "$GITHUB_REPOSITORY" --clobber *
             gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --draft=false --latest
           fi

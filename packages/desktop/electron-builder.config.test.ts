@@ -19,23 +19,30 @@ const channels = [
   { channel: "prod", appId: "ai.opencode.desktop", feed: "latest" },
 ] as const
 
-function load(channel: string, target?: string): Configuration {
+function load(channel: string, target?: string, version?: string): Configuration {
   const previous = process.env.OPENCODE_CHANNEL
   const previousTarget = process.env.OPENCODE_TARGET
+  const previousVersion = process.env.OPENCODE_VERSION
   process.env.OPENCODE_CHANNEL = channel
 
   if (target !== undefined) process.env.OPENCODE_TARGET = target
   else delete process.env.OPENCODE_TARGET
+
+  if (version !== undefined) process.env.OPENCODE_VERSION = version
+  else delete process.env.OPENCODE_VERSION
 
   try {
     return getConfig()
   } finally {
     delete process.env.OPENCODE_CHANNEL
     delete process.env.OPENCODE_TARGET
+    delete process.env.OPENCODE_VERSION
 
     if (previous !== undefined) process.env.OPENCODE_CHANNEL = previous
 
     if (previousTarget !== undefined) process.env.OPENCODE_TARGET = previousTarget
+
+    if (previousVersion !== undefined) process.env.OPENCODE_VERSION = previousVersion
   }
 }
 
@@ -80,6 +87,20 @@ test.each(channels)("channel identity for $channel", ({ channel, appId, feed }) 
   // fpm rejects flags after the first src=dest mapping, so the flag must come first.
   expect(config.rpm?.fpm?.[0]).toBe("--rpm-rpmbuild-define=_build_id_links none")
   expect(config.deb?.fpm).not.toContain("--rpm-rpmbuild-define=_build_id_links none")
+})
+
+test("question-history releases point the production desktop updater at the fork repository", () => {
+  expect(load("prod", undefined, "2.4.5-question.15").publish).toEqual({
+    provider: "github",
+    owner: "igorch-dev",
+    repo: "opencode",
+  })
+  expect(load("dev", undefined, "2.4.5-question.15").publish).toEqual({
+    provider: "generic",
+    url: "https://opencode.ai/update/api/dev/desktop/opencode/",
+    channel: "latest",
+    useMultipleRangeRequest: false,
+  })
 })
 
 test.each([

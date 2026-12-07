@@ -1,14 +1,36 @@
 ## Question History edition
 
-[Download the latest fork release for Linux or Windows x64](https://github.com/igorch-dev/opencode/releases/latest). On Linux, run [the one-time installer](script/install-question-history.sh) with Bash:
+[Download the latest fork release for Linux or Windows x64](https://github.com/igorch-dev/opencode/releases/latest).
+
+### CLI & Terminal
+
+On Linux x64 (AVX2), run [the one-time CLI installer](script/install-question-history.sh) with Bash:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/igorch-dev/opencode/question-history/script/install-question-history.sh | bash
 ```
 
-On Windows, install the executable from the ZIP in the location used by your terminal. Both platforms require AVX2.
+On Windows x64 (AVX2), install `opencode.exe` from `opencode-windows-x64.zip` into the location used by your terminal. Use **`/update`** in the terminal UI or **`opencode upgrade`** in the shell for subsequent releases.
 
-Open an answered question from its card or `/timeline`, then choose **Fork** or **Revert**. Use **`/update`** in the terminal UI or **`opencode upgrade`** in the shell for subsequent releases. Builds with versions ending in `-question.N` use this repository’s release channel. The fork checks the stable upstream release every six hours. A merge conflict or a failed build leaves the last published release available.
+### Desktop (Windows & Linux x64)
+
+- **Windows x64**: download and run `opencode-desktop-win-x64.exe` from the latest release, or run [the one-time Desktop installer](script/install-question-history-desktop.ps1) in PowerShell:
+
+```powershell
+irm https://raw.githubusercontent.com/igorch-dev/opencode/question-history/script/install-question-history-desktop.ps1 | iex
+```
+
+- **Linux x64**: run [the one-time AppImage installer](script/install-question-history-desktop.sh) with Bash (or install `.deb` / `.rpm` manually from the release assets):
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/igorch-dev/opencode/question-history/script/install-question-history-desktop.sh | bash
+```
+
+Windows Desktop and Linux AppImage automatically check and install subsequent `-question.N` releases from this repository's GitHub Releases (also available anytime via **Check for updates** in the app menu / Settings).
+
+### Features & Sync
+
+Fork & Revert are available on user messages, agent messages, tool calls, and answered questions (from the message card menu, `/fork`, `/timeline`, or by opening an answered question). Builds with versions ending in `-question.N` use this repository's release channel. The fork checks the stable upstream release every six hours; a merge conflict or a failed build leaves the last published release available.
 
 <p align="center">
   <a href="https://opencode.ai">
