@@ -2,7 +2,7 @@ export * as SessionProjector from "./projector.js"
 
 import { Question } from "@opencode/schema/question"
 import { castDraft, produce, type WritableDraft } from "immer"
-import { and, asc, desc, eq, gt, gte, inArray, isNull, lt, lte, or, sql } from "drizzle-orm"
+import { and, asc, desc, eq, gt, gte, inArray, isNull, lt, lte, or, sql, type SQL } from "drizzle-orm"
 import { DateTime, Effect, Layer, Option, Schema, Stream } from "effect"
 import path from "path"
 import { Config } from "../config.js"
@@ -31,6 +31,7 @@ import { Project } from "@opencode/schema/project"
 import { AbsolutePath, RelativePath } from "../schema.js"
 import type { SessionSchema } from "./schema.js"
 import { SessionHistory } from "./history.js"
+import { CodeModeRepl } from "../codemode/repl.js"
 import { ProjectTable } from "../project/sql.js"
 
 type DatabaseService = Database.Interface["db"]
@@ -50,6 +51,24 @@ type Usage = {
 }
 
 const ForkBatchSize = 500
+
+const partRow = (
+  sessionID: SessionSchema.ID,
+  messageID: SessionMessage.ID,
+  ordinal: number,
+  data: SessionPartData,
+  timeUpdated: number,
+  timeCreated = timeUpdated,
+): typeof SessionPartTable.$inferInsert => ({
+  message_id: messageID,
+  session_id: sessionID,
+  ordinal,
+  type: data.type,
+  call_id: data.type === "tool" ? data.id : null,
+  time_created: timeCreated,
+  time_updated: timeUpdated,
+  data,
+})
 
 const insertParts = (db: DatabaseService, rows: ReadonlyArray<typeof SessionPartTable.$inferInsert>) =>
   Effect.forEach(
@@ -122,6 +141,7 @@ const publishSessionUsage = Effect.fn("SessionProjector.publishUsage")(function*
 
 const projectFork = Effect.fn("SessionProjector.projectFork")(function* (
   db: DatabaseService,
+  repl: CodeModeRepl.Interface,
   event: typeof SessionEvent.Forked.Type,
 ) {
   const parent = yield* db
@@ -319,8 +339,21 @@ const projectFork = Effect.fn("SessionProjector.projectFork")(function* (
   }
   if (event.data.question) yield* reviseAnswer(db, event, forkedID(boundary.seq), event.data.question)
   if (copiedSeq !== undefined) yield* Bus.reserveSequence(db, event.data.sessionID, copiedSeq)
-  if (event.data.instructions)
-    yield* InstructionState.initialize(db, event.data.sessionID, event.durable.seq, event.data.instructions)
+  yield* repl.fork(db, event.data.parentID, event.data.sessionID, copiedSeq)
+  if (event.data.instructions) {
+    // The parent's state through the copied history keeps the fork's prompt identical to the parent's, so it reuses the
+    // parent's prompt cache. Before the parent's last compaction that state is gone; the newest values then supersede
+    // every copied notice instead.
+    const epoch = copiedSeq === undefined ? undefined : yield* InstructionState.at(db, event.data.parentID, copiedSeq)
+    yield* epoch
+      ? InstructionState.initialize(db, event.data.sessionID, epoch.epochStart, epoch.initial, epoch)
+      : InstructionState.initialize(
+          db,
+          event.data.sessionID,
+          Math.max(event.durable.seq, (copiedSeq ?? -1) + 1),
+          event.data.instructions,
+        )
+  }
 })
 
 /**
@@ -368,6 +401,24 @@ function reviseAnswer(
 
 function run(db: DatabaseService, event: MessageEvent) {
   return Effect.gen(function* () {
+    const latestTyped = <T extends "shell" | "compaction">(type: T, predicate: SQL) =>
+      db
+        .select()
+        .from(SessionMessageTable)
+        .where(
+          and(eq(SessionMessageTable.session_id, event.data.sessionID), eq(SessionMessageTable.type, type), predicate),
+        )
+        .orderBy(desc(SessionMessageTable.seq))
+        .limit(1)
+        .get()
+        .pipe(
+          Effect.orDie,
+          Effect.map((row) => {
+            if (!row) return
+            const message = SessionHistory.decodeMessageRowSync(row)
+            return message.type === type ? (message as Extract<SessionMessage.Info, { readonly type: T }>) : undefined
+          }),
+        )
     const writes = (yield* partRowsEnabled) ? partRowWrites(db, event) : messageWrites(db, event)
     const adapter: SessionMessageUpdater.Adapter = {
       ...writes,
@@ -420,48 +471,10 @@ function run(db: DatabaseService, event: MessageEvent) {
             ),
           )
       },
-      getShell(shellID) {
-        return Effect.gen(function* () {
-          const row = yield* db
-            .select()
-            .from(SessionMessageTable)
-            .where(
-              and(
-                eq(SessionMessageTable.session_id, event.data.sessionID),
-                eq(SessionMessageTable.type, "shell"),
-                sql`json_extract(${SessionMessageTable.data}, '$.shellID') = ${shellID}`,
-              ),
-            )
-            .orderBy(desc(SessionMessageTable.seq))
-            .limit(1)
-            .get()
-            .pipe(Effect.orDie)
-          if (!row) return
-          const message = SessionHistory.decodeMessageRowSync(row)
-          return message.type === "shell" ? message : undefined
-        })
-      },
-      getCompaction() {
-        return Effect.gen(function* () {
-          const row = yield* db
-            .select()
-            .from(SessionMessageTable)
-            .where(
-              and(
-                eq(SessionMessageTable.session_id, event.data.sessionID),
-                eq(SessionMessageTable.type, "compaction"),
-                sql`json_extract(${SessionMessageTable.data}, '$.status') = 'running'`,
-              ),
-            )
-            .orderBy(desc(SessionMessageTable.seq))
-            .limit(1)
-            .get()
-            .pipe(Effect.orDie)
-          if (!row) return
-          const message = SessionHistory.decodeMessageRowSync(row)
-          return message.type === "compaction" ? message : undefined
-        })
-      },
+      getShell: (shellID) =>
+        latestTyped("shell", sql`json_extract(${SessionMessageTable.data}, '$.shellID') = ${shellID}`),
+      getCompaction: () =>
+        latestTyped("compaction", sql`json_extract(${SessionMessageTable.data}, '$.status') = 'running'`),
       appendMessage: (message) => insertMessage(db, event, message),
     }
     yield* SessionMessageUpdater.update(adapter, event)
@@ -540,24 +553,21 @@ function messageWrites(db: DatabaseService, event: MessageEvent | typeof Session
     let next = (existing.at(-1)?.ordinal ?? -1) + 1
     for (const [index, part] of content.entries()) {
       const current = existing[index]
-      const columns = { type: part.type, call_id: part.type === "tool" ? part.id : null, data: part }
       if (current === undefined)
         yield* db
           .insert(SessionPartTable)
-          .values({
-            ...columns,
-            message_id: messageID,
-            session_id: event.data.sessionID,
-            ordinal: next++,
-            time_created: event.created,
-            time_updated: event.created,
-          })
+          .values(partRow(event.data.sessionID, messageID, next++, part, event.created))
           .run()
           .pipe(Effect.orDie)
       else if (JSON.stringify(current.data) !== JSON.stringify(part))
         yield* db
           .update(SessionPartTable)
-          .set({ ...columns, time_updated: event.created })
+          .set({
+            type: part.type,
+            call_id: part.type === "tool" ? part.id : null,
+            data: part,
+            time_updated: event.created,
+          })
           .where(and(eq(SessionPartTable.message_id, messageID), eq(SessionPartTable.ordinal, current.ordinal)))
           .run()
           .pipe(Effect.orDie)
@@ -681,16 +691,16 @@ function partRowWrites(db: DatabaseService, event: MessageEvent | typeof Session
           .get()
           .pipe(Effect.orDie)
         const first = (last?.ordinal ?? -1) + 1
-        const partRows = message.content.map((part, index) => ({
-          message_id: messageID,
-          session_id: event.data.sessionID,
-          ordinal: first + index,
-          type: part.type,
-          call_id: part.type === "tool" ? part.id : null,
-          time_created: full.time_created,
-          time_updated: event.created,
-          data: SessionHistory.encodePart(part),
-        }))
+        const partRows = message.content.map((part, index) =>
+          partRow(
+            event.data.sessionID,
+            messageID,
+            first + index,
+            SessionHistory.encodePart(part),
+            event.created,
+            full.time_created,
+          ),
+        )
         yield* insertParts(db, partRows)
       }
       const { id: _, type: __, ...data } = encodeMessage({ ...message, content: [] })
@@ -743,16 +753,7 @@ function partRowWrites(db: DatabaseService, event: MessageEvent | typeof Session
           .pipe(Effect.orDie)
         yield* db
           .insert(SessionPartTable)
-          .values({
-            message_id: messageID,
-            session_id: event.data.sessionID,
-            ordinal: next?.ordinal ?? 0,
-            type: part.type,
-            call_id: part.type === "tool" ? part.id : null,
-            time_created: event.created,
-            time_updated: event.created,
-            data,
-          })
+          .values(partRow(event.data.sessionID, messageID, next?.ordinal ?? 0, data, event.created))
           .run()
           .pipe(Effect.orDie)
         yield* SessionBlob.recordRefs(db, owner, { content: [data] })
@@ -806,16 +807,9 @@ function partRowWrites(db: DatabaseService, event: MessageEvent | typeof Session
         if (!owner) return
         yield* db.delete(SessionPartTable).where(eq(SessionPartTable.message_id, messageID)).run().pipe(Effect.orDie)
         const stored = yield* Effect.forEach(parts, (part) => SessionBlob.externalizePart(db, part))
-        const partRows = stored.map((part, ordinal) => ({
-          message_id: messageID,
-          session_id: event.data.sessionID,
-          ordinal,
-          type: part.type,
-          call_id: part.type === "tool" ? part.id : null,
-          time_created: event.created,
-          time_updated: event.created,
-          data: SessionHistory.encodePart(part),
-        }))
+        const partRows = stored.map((part, ordinal) =>
+          partRow(event.data.sessionID, messageID, ordinal, SessionHistory.encodePart(part), event.created),
+        )
         yield* insertParts(db, partRows)
         // A content rewrite may drop media, so refs the new parts no longer name are released.
         yield* SessionBlob.syncRefs(db, owner, { content: partRows.map((part) => part.data) })
@@ -852,16 +846,9 @@ const insertMessage = Effect.fnUntraced(function* (
     })
     .run()
     .pipe(Effect.orDie)
-  const partRows = parts.map((part, ordinal) => ({
-    message_id: message.id,
-    session_id: event.data.sessionID,
-    ordinal,
-    type: part.type,
-    call_id: part.type === "tool" ? part.id : null,
-    time_created: timeCreated,
-    time_updated: event.created,
-    data: SessionHistory.encodePart(part),
-  }))
+  const partRows = parts.map((part, ordinal) =>
+    partRow(event.data.sessionID, message.id, ordinal, SessionHistory.encodePart(part), event.created, timeCreated),
+  )
   yield* insertParts(db, partRows)
   yield* SessionBlob.recordRefs(
     db,
@@ -937,6 +924,7 @@ const layer = Layer.effectDiscard(
   Effect.gen(function* () {
     const bus = yield* Bus.Service
     const db = (yield* Database.Service).db
+    const repl = yield* CodeModeRepl.Service
     // Sessions whose ownership came from the directory's previous resolution
     // follow its new identity. Location, transcript, instructions, and recency
     // are untouched: the session did not move, its directory got identified.
@@ -994,7 +982,7 @@ const layer = Layer.effectDiscard(
     )
     yield* Effect.forEach(
       SessionEvent.DurableDefinitions,
-      (definition) => bus.project(definition, (event) => projectSession(db, event)),
+      (definition) => bus.project(definition, (event) => projectSession(db, repl, event)),
       { discard: true },
     )
     yield* bus.subscribe([SessionEvent.Step.Ended, SessionEvent.Step.Failed, SessionEvent.UsageRecorded]).pipe(
@@ -1011,7 +999,11 @@ const layer = Layer.effectDiscard(
   }),
 )
 
-function projectSession(db: DatabaseService, event: SessionEvent.DurableEvent): Effect.Effect<void> {
+function projectSession(
+  db: DatabaseService,
+  repl: CodeModeRepl.Interface,
+  event: SessionEvent.DurableEvent,
+): Effect.Effect<void> {
   switch (event.type) {
     case SessionEvent.Created.type:
       return Effect.gen(function* () {
@@ -1054,6 +1046,7 @@ function projectSession(db: DatabaseService, event: SessionEvent.DurableEvent): 
     case SessionEvent.Deleted.type:
       return Effect.gen(function* () {
         yield* SessionBlob.releaseSession(db, event.data.sessionID)
+        yield* repl.releaseSession(db, event.data.sessionID)
         yield* db.delete(SessionTable).where(eq(SessionTable.id, event.data.sessionID)).run().pipe(Effect.orDie)
       })
     case SessionEvent.AgentSelected.type:
@@ -1094,7 +1087,7 @@ function projectSession(db: DatabaseService, event: SessionEvent.DurableEvent): 
     case SessionEvent.UsageRecorded.type:
       return applyUsage(db, event.data.sessionID, event.data)
     case SessionEvent.Forked.type:
-      return projectFork(db, event)
+      return projectFork(db, repl, event)
     case SessionEvent.InboxDelivered.type:
       return Effect.gen(function* () {
         const input = yield* SessionInbox.projectDelivered(db, {
@@ -1187,8 +1180,10 @@ function projectSession(db: DatabaseService, event: SessionEvent.DurableEvent): 
         yield* InstructionState.advanceEpoch(db, event.data.sessionID, event.durable.seq)
       })
     case SessionEvent.RevertEvent.Staged.type:
+      repl.forget(event.data.sessionID)
       return setSession(db, event.data.sessionID, { revert: event.data.revert, time_updated: event.created })
     case SessionEvent.RevertEvent.Cleared.type:
+      repl.forget(event.data.sessionID)
       return setSession(db, event.data.sessionID, { revert: null, time_updated: event.created })
     case SessionEvent.RevertEvent.Committed.type:
       return Effect.gen(function* () {
@@ -1230,6 +1225,7 @@ function projectSession(db: DatabaseService, event: SessionEvent.DurableEvent): 
         })
         yield* InstructionState.rewind(db, event.data.sessionID, firstRemoved)
         yield* SessionBlob.releaseFrom(db, event.data.sessionID, firstRemoved)
+        yield* repl.releaseFrom(db, event.data.sessionID, firstRemoved)
       })
     case SessionEvent.MessageContentUpdated.type:
     case SessionEvent.Synthetic.type:
@@ -1259,4 +1255,8 @@ function projectSession(db: DatabaseService, event: SessionEvent.DurableEvent): 
   }
 }
 
-export const node = makeGlobalNode({ name: "session-projector", layer, deps: [Bus.node, Database.node] })
+export const node = makeGlobalNode({
+  name: "session-projector",
+  layer,
+  deps: [Bus.node, Database.node, CodeModeRepl.node],
+})

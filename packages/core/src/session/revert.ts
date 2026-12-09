@@ -25,19 +25,22 @@ export const stage = Effect.fn("SessionRevert.stage")(function* (input: {
   messageID: SessionMessage.ID
   retainBoundary?: boolean
   files?: boolean
+  /** Runs after validating `messageID` and before capturing or restoring files. */
+  beforeRestore?: Effect.Effect<void>
 }) {
   const instances = yield* Instance.Service
   const database = yield* Database.Service
   const bus = yield* Bus.Service
 
   return yield* Effect.gen(function* () {
-    const snapshot = yield* Snapshot.Service
-    const original = input.session.revert?.snapshot ?? (yield* snapshot.capture())
     const next = yield* plan(database.db, {
       sessionID: input.session.id,
       messageID: input.messageID,
       retainBoundary: input.retainBoundary,
     })
+    if (input.beforeRestore !== undefined) yield* input.beforeRestore
+    const snapshot = yield* Snapshot.Service
+    const original = input.session.revert?.snapshot ?? (yield* snapshot.capture())
     const restore = new Map<RelativePath, Snapshot.ID>()
     if (original) {
       for (const file of input.session.revert?.files ?? []) restore.set(RelativePath.make(file.file), original)
@@ -111,8 +114,7 @@ const plan = Effect.fn("SessionRevert.plan")(function* (db: Database.Interface["
   for (const row of rows) {
     const message = SessionHistory.decodeMessageRowSync(row)
     if (message.type !== "assistant" || !message.snapshot?.start) continue
-    for (const file of message.snapshot.files ?? [])
-      if (!files.has(file)) files.set(file, message.snapshot.start)
+    for (const file of message.snapshot.files ?? []) if (!files.has(file)) files.set(file, message.snapshot.start)
   }
   return files
 })

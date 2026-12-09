@@ -61,7 +61,7 @@ import { usePartActions } from "./part-actions-context"
 import { agentLabel } from "./agent-label"
 import { relativeAge, useNow } from "./relative-time"
 import { isInterruptedError } from "../timeline/turn-phase-machine"
-import { attached, typeLabel } from "../components/message-file"
+import { attached, deduplicateAttached, typeLabel } from "../components/message-file"
 import { resolveAttachmentMediaTarget } from "./attachment-media-machine"
 import { createAttachmentMedia } from "./attachment-media"
 import {
@@ -302,7 +302,7 @@ export function CurrentUserMessageDisplay(props: {
   const waiting = createMemo(() => status() === "steering" || status() === "stranded" || sending())
   // SAFETY: opted-in reads leave stored files as `media:` refs, a PromptAttachment variant the generated message type does not list.
   const files = createMemo(() => (props.message.files ?? []) as PromptAttachment[])
-  const attachments = createMemo(() => files().filter(attached))
+  const attachments = createMemo(() => deduplicateAttached(files().filter(attached)))
   const references = createMemo(() => props.references ?? [])
   const inlineFiles = createMemo(() => files().filter((file) => !!file.mention))
   const agents = createMemo(() => props.message.agents ?? [])
@@ -612,7 +612,7 @@ export function CurrentUserMessageDisplay(props: {
   const renderBody = () => (
     <>
       <Show when={props.text}>
-        <CurrentHighlightedText text={props.text} files={inlineFiles()} agents={agents()} />
+        <CurrentHighlightedText text={props.text} files={inlineFiles()} agents={agents()} references={references()} />
       </Show>
       <Show when={comments().length > 0}>
         <UserMessageQuotes comments={comments()} />
@@ -646,11 +646,7 @@ export function CurrentUserMessageDisplay(props: {
               </Tooltip>
             </div>
           </Show>
-          <div
-            data-slot="user-message-text"
-            dir="auto"
-            onCopy={copySessionReferences}
-          >
+          <div data-slot="user-message-text" dir="auto" onCopy={copySessionReferences}>
             <Show when={props.fold} fallback={renderBody()}>
               <UserMessageFold
                 id={`${props.message.id}-text`}
@@ -785,11 +781,19 @@ function scrollParent(element: HTMLElement) {
   return document.scrollingElement
 }
 
-function CurrentHighlightedText(props: { text: string; files: PromptAttachment[]; agents: PromptAgentAttachment[] }) {
+function CurrentHighlightedText(props: {
+  text: string
+  files: PromptAttachment[]
+  agents: PromptAgentAttachment[]
+  references?: SessionUserAttachmentReference[]
+}) {
   const segments = createMemo(() => {
     const references = [
       ...props.files.flatMap((file) =>
         file.mention ? [{ start: file.mention.start, end: file.mention.end, type: "file" as const }] : [],
+      ),
+      ...(props.references ?? []).flatMap((file) =>
+        (file.mentions ?? []).map((mention) => ({ start: mention.start, end: mention.end, type: "file" as const })),
       ),
       ...props.agents.flatMap((agent) =>
         agent.mention ? [{ start: agent.mention.start, end: agent.mention.end, type: "agent" as const }] : [],
