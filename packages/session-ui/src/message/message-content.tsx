@@ -29,6 +29,8 @@ import {
 import { useMarkdown } from "../context/markdown"
 import { useSources } from "../context/sources"
 import { SourcesChip } from "../sources/sources-chip"
+import { TurnMediaGallery } from "../media/turn-gallery"
+import type { TurnMediaFiles } from "../media/turn-media"
 import type { TurnSources } from "../sources/sources"
 import { ImagePreview } from "@opencode/ui/image-preview"
 import { getFilename } from "@opencode/util/path"
@@ -89,6 +91,18 @@ import {
   type PacedTextEvent,
 } from "./paced-text-machine"
 import { createCopyFeedback, writeClipboard } from "../components/copy"
+import { Option, Schema } from "effect"
+
+const AttachedSecretSchema = Schema.Struct({
+  name: Schema.String,
+  scope: Schema.Literals(["global", "project"]),
+})
+
+const decodeAttachedSecrets = Schema.decodeUnknownOption(
+  Schema.Struct({
+    secrets: Schema.Array(AttachedSecretSchema),
+  }),
+)
 
 type MetaItem = { label: string; variant?: boolean; tooltip?: () => JSX.Element }
 
@@ -245,7 +259,7 @@ function createPacedValue(getValue: () => string, live?: () => boolean) {
   return value
 }
 
-export function PacedMarkdown(props: { text: string; cacheKey: string; streaming: boolean }) {
+export function PacedMarkdown(props: { text: string; cacheKey: string; streaming: boolean; media?: boolean }) {
   const value = createPacedValue(
     () => props.text,
     () => props.streaming,
@@ -253,7 +267,13 @@ export function PacedMarkdown(props: { text: string; cacheKey: string; streaming
 
   return (
     <Show when={value()}>
-      <Markdown text={value()} cacheKey={props.cacheKey} streaming={props.streaming} deferUntilReady />
+      <Markdown
+        text={value()}
+        cacheKey={props.cacheKey}
+        streaming={props.streaming}
+        media={props.media}
+        deferUntilReady
+      />
     </Show>
   )
 }
@@ -513,9 +533,21 @@ export function CurrentUserMessageDisplay(props: {
     </Show>
   )
 
+  const secrets = createMemo(() => Option.getOrUndefined(decodeAttachedSecrets(props.message.metadata))?.secrets ?? [])
+
   const renderAttachments = () => (
-    <Show when={attachments().length > 0 || references().length > 0}>
+    <Show when={attachments().length > 0 || references().length > 0 || secrets().length > 0}>
       <div data-slot="user-message-attachments">
+        <For each={secrets()}>
+          {(secret) => (
+            <AttachmentCard title={secret.name}>
+              <Icon name="lock" />
+              <span data-slot="attachment-card-label">
+                {secret.scope === "project" ? i18n.t("ui.secret.card.project") : i18n.t("ui.secret.card.global")}
+              </span>
+            </AttachmentCard>
+          )}
+        </For>
         <For each={references()}>
           {(file) => (
             <AttachmentCard title={file.name} hover={file.path}>
@@ -1119,6 +1151,8 @@ export function AssistantTextContent(props: {
   /** The finished turn's web searches and fetches, shown as a chip in its footer. */
   sources?: TurnSources
   onOpenSources?: () => void
+  /** The media files the finished turn named, shown as a gallery above its footer. */
+  media?: TurnMediaFiles
 }) {
   const data = useData()
   const i18n = useI18n()
@@ -1213,8 +1247,16 @@ export function AssistantTextContent(props: {
     <Show when={props.text}>
       <div data-component="text-part" data-timeline-part-id={props.id}>
         <div data-slot="text-part-body">
-          <PacedMarkdown text={props.text} cacheKey={props.id} streaming={props.message.time.completed === undefined} />
+          <PacedMarkdown
+            text={props.text}
+            cacheKey={props.id}
+            streaming={props.message.time.completed === undefined}
+            media
+          />
         </div>
+        <Show when={props.showCopy && props.media?.paths.length ? props.media : undefined}>
+          {(media) => <TurnMediaGallery media={media()} />}
+        </Show>
         <Show when={sources()} fallback={<Show when={showFooter()}>{copyFooter()}</Show>}>
           {(value) => (
             <div data-slot="text-part-footer">
