@@ -308,6 +308,7 @@ pub(in crate::shell::view) struct ComposerDockStamp {
     is_child: bool,
     missing: bool,
     free_limited: bool,
+    reverted: Option<(bool, bool)>,
     body_hash: Option<u64>,
     chrome_stamp: Option<u64>,
 }
@@ -424,6 +425,20 @@ pub(in crate::shell::view) fn composer_dock_hash(
     };
     let missing = !is_child && crate::location_missing::replaces_composer(s);
     let free_limited = !is_child && !missing && crate::free_limit::shown(s);
+    let reverted = (!is_child && !missing)
+        .then(|| {
+            session_id.and_then(|id| {
+                s.session_untracked(id)
+                    .filter(|i| i.has_revert())
+                    .map(|_| {
+                        use crate::rewind::RewindHost;
+                        let busy = s.busy(id);
+                        let rewind_busy = s.rewind().busy_on(s.rewind_server(), id);
+                        (busy, rewind_busy)
+                    })
+            })
+        })
+        .flatten();
     // Only child/subagent docks (`SubagentBar`) and missing-location cards depend on per-session
     // `session_chrome_stamp` (`id`/`title`/`dir`); normal root sessions feed their visible
     // composer dependencies via `composer_body_hash` so clean-to-clean tab switches hit cache.
@@ -456,12 +471,12 @@ pub(in crate::shell::view) fn composer_dock_hash(
         opencode_i18n::locale().id(),
         session_view::style::dock_w().to_bits(),
         composer_surfaces_ver,
-        (is_child, missing, free_limited, session_chrome, queue_key, body_hash),
+        (is_child, missing, free_limited, reverted, session_chrome, queue_key, body_hash),
         (crate::go_limit::dock_stamp(s), pending_stamp, selected_badge),
     );
     let mut h = DefaultHasher::new();
     inputs.hash(&mut h);
-    ComposerDockStamp { dock_hash: h.finish(), is_child, missing, free_limited, body_hash, chrome_stamp }
+    ComposerDockStamp { dock_hash: h.finish(), is_child, missing, free_limited, reverted, body_hash, chrome_stamp }
 }
 
 #[cfg(any(not(target_arch = "wasm32"), feature = "web-preview"))]
@@ -475,12 +490,54 @@ pub(in crate::shell::view) fn composer_dock(s: &App, p: &Pal) -> El {
     composer_dock_with(s, p, stamp)
 }
 
+fn revert_resume_bar(p: &Pal, disabled: bool) -> El {
+    let k = opencode_ui::palette::kit(p);
+    let redo_btn = opencode_ui::widgets::button(opencode_i18n::t!("command.session.redo"), rune_kit::ButtonVariant::Neutral)
+        .disabled(disabled)
+        .on_press(|s: &mut App, tx: &mut rune::Tx| {
+            s.redo_revert(tx);
+        })
+        .build(&k)
+        .key("revert-bar-redo");
+    let resume_btn = opencode_ui::widgets::button(opencode_i18n::t!("rune.session.resumeHere"), rune_kit::ButtonVariant::Submit)
+        .disabled(disabled)
+        .on_press(|s: &mut App, tx: &mut rune::Tx| {
+            s.resume_from_here(tx);
+        })
+        .build(&k)
+        .key("revert-bar-resume");
+    rune::row()
+        .key("revert-resume-bar")
+        .w_full()
+        .max_w(session_view::style::dock_w())
+        .mb(8.0)
+        .px(12.0)
+        .py(8.0)
+        .gap(8.0)
+        .center_y()
+        .radius(10.0)
+        .border(1.0, p.border)
+        .fill(p.layer1)
+        .child(rune::icon(&rune_theme_opencode::icons::RESET, 14.0).color(p.icon_muted))
+        .child(
+            rune::text(opencode_i18n::t!("rune.session.revertedBanner"))
+                .font(session_view::style::UI)
+                .color(p.text)
+                .truncate()
+                .grow(1.0)
+                .shrink()
+                .min_w(0.0),
+        )
+        .child(redo_btn)
+        .child(resume_btn)
+}
+
 pub(in crate::shell::view) fn composer_dock_with(
     s: &App,
     p: &Pal,
     stamp: ComposerDockStamp,
 ) -> El {
-    let ComposerDockStamp { dock_hash, is_child, missing, free_limited, body_hash, chrome_stamp } = stamp;
+    let ComposerDockStamp { dock_hash, is_child, missing, free_limited, reverted, body_hash, chrome_stamp } = stamp;
     if let Some(slot) = s.kernel.slots.try_untracked(&COMPOSER_EDITOR_REGION) {
         slot.last_chrome_stamp.set(chrome_stamp);
     }
@@ -490,7 +547,7 @@ pub(in crate::shell::view) fn composer_dock_with(
     };
     let (mut dock_buf, mut dock_owned) = ([0u8; 160], String::new());
     let dock_key = super::super::session::stack_region_key(&mut dock_buf, &mut dock_owned, "composer-dock-", target);
-    rune::region_with(dock_key, (dock_hash, is_child, missing, free_limited, body_hash), || {
+    rune::region_with(dock_key, (dock_hash, is_child, missing, free_limited, reverted, body_hash), || {
         // Child/subagent sessions hide the prompt composer, queue, and free-limit panel, showing
         // only any active question/permission dock (mb-2) above the quiet `SubagentBar`
         // (`packages/app/src/session/composer/session-composer-region.tsx:41,68-111`).
@@ -553,6 +610,7 @@ pub(in crate::shell::view) fn composer_dock_with(
                         )
                 })
             };
+            let revert_bar = reverted.map(|(busy, rewind_busy)| revert_resume_bar(p, busy || rewind_busy));
             col()
                 .key("composer-dock")
                 .transition(Transition::none())
@@ -563,6 +621,7 @@ pub(in crate::shell::view) fn composer_dock_with(
                 .children(queue)
                 .children(go_tray)
                 .children(free_limited.then(|| crate::free_limit::panel(p).mb(8.0)))
+                .children(revert_bar)
                 .child(body)
         };
         col().transition(Transition::none()).w_full().child(inner)

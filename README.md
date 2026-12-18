@@ -30,7 +30,7 @@ Windows Desktop and Linux AppImage automatically check and install subsequent `-
 
 ### Features & Sync
 
-Fork & Revert are available on user messages, agent messages, tool calls, and answered questions (from the message card menu, `/fork`, `/timeline`, or by opening an answered question). Builds with versions ending in `-question.N` use this repository's release channel. The fork checks the stable upstream release every six hours; a merge conflict or a failed build leaves the last published release available.
+Fork & Revert are available on user messages, agent messages, tool calls, and answered questions (from message hover actions, the `...` menu, `/fork`, `/resume-here`, `Resume from here`, or **Edit answers** on answered questions). Builds with versions ending in `-question.N` use this repository's release channel. The fork checks the stable upstream release every six hours; a merge conflict or a failed build leaves the last published release available.
 
 <p align="center">
   <a href="https://opencode.ai">

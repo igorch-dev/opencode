@@ -559,6 +559,14 @@ pub trait TimelineHost: Sized + 'static {
     fn user_actions(&self, _p: &palette::Pal, _session: &str, _id: &str) -> Option<El> { None }
     /// Included in the user-row memo key: [`Self::user_actions`] can change without the message.
     fn user_actions_version(&self, _session: &str, _id: &str) -> u64 { 0 }
+    /// An assistant reply's hover actions after Copy (Fork, Revert, More actions). `None` for none.
+    fn assistant_actions(&self, _p: &palette::Pal, _session: &str, _message_id: &str) -> Option<El> { None }
+    /// Included in the reply-footer memo key so [`Self::assistant_actions`] invalidates cleanly.
+    fn assistant_actions_version(&self, _session: &str, _message_id: &str) -> u64 { 0 }
+    /// Action controls shown on an answered `question` timeline row (e.g. "Edit answers").
+    fn question_row_action(&self, _p: &palette::Pal, _session: &str, _call_id: &str) -> Option<El> { None }
+    /// Included in a `question` row's memo key alongside [`Self::tool_row_action_version`].
+    fn question_row_action_version(&self, _session: &str, _call_id: &str) -> u64 { 0 }
     /// Delivery status belongs below its own bubble, even inside a run of user messages.
     fn user_status(&self, _p: &palette::Pal, _id: &str) -> Option<El> { None }
     /// Included in the user-row memo key; a receipt can change without changing the message.

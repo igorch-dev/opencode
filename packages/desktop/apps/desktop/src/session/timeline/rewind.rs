@@ -261,6 +261,14 @@ impl RewindHost for App {
     fn fork_from_message(&mut self, session: &str, message_id: &str, tx: &mut Tx) {
         let _ = App::fork_from(self, session, message_id, tx);
     }
+
+    fn fork_after_message(&mut self, session: &str, message_id: &str, tx: &mut Tx) {
+        let _ = App::fork_after(self, session, message_id, tx);
+    }
+
+    fn open_question_revision(&mut self, session: &str, message_id: &str, call_id: &str, mode_fork: bool, tx: &mut Tx) {
+        let _ = App::open_question_revision(self, session, message_id, call_id, mode_fork, tx);
+    }
 }
 
 impl App {
@@ -416,6 +424,13 @@ impl App {
             self.unpack_all_cold(&id);
         }
         redo_revert(self, tx)
+    }
+
+    pub fn resume_from_here(&mut self, tx: &mut Tx) -> bool {
+        if let Some(id) = self.active_session_id().map(str::to_owned) {
+            self.unpack_all_cold(&id);
+        }
+        resume_from_here(self, tx)
     }
 
     pub fn undo_rewind(&mut self, undo: UndoRewind, tx: &mut Tx) {

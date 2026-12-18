@@ -10,18 +10,23 @@
 //! undelivered prompt is withdrawn instead, its words back in the composer once the server lets
 //! it go.
 
+pub mod actions;
+pub mod draft;
 pub mod machine;
 pub mod take_back;
 
+pub use actions::{
+    append_assistant_step_items, assistant_actions, assistant_actions_version, open_step_menu_at,
+    question_row_action, question_row_action_version, tool_step_menu,
+};
+pub use draft::{Entry, SavedDraft, draft_from_message, draft_from_message_with};
+
 use std::collections::{HashMap, HashSet};
-use std::ops::Range;
 use std::time::Duration;
 
-use opencode_kit::client::{PathAttachment, Ticket, TicketKind, Write};
-use opencode_kit::mention::{self, MentionKind};
-use opencode_kit::model::{self, Attachment, Inbox, Message, PromptComment, SessionInfo, Transcript};
+use opencode_kit::client::{Ticket, TicketKind, Write};
+use opencode_kit::model::{self, Inbox, Message, SessionInfo, Transcript};
 use opencode_kit::wire_error::WireError;
-use opencode_runtime::{ContextFile, DehydratedFile};
 use opencode_ui::popup::{Align, Item, Menu};
 use rune::machine::Attempt;
 use rune::{El, Tx, icon};
@@ -29,43 +34,7 @@ use rune_theme_opencode::icons as ic;
 use serde_json::Value;
 use session_view::palette::Pal;
 
-pub use session_view::composer::history::Entry;
-
 use machine::{Doubt, Effect, Event, Operation, Rollback, SessionRevert, State};
-
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct SavedDraft {
-    pub entry: Entry,
-    pub caret: usize,
-    pub files: Vec<Attachment>,
-    /// Durable SQLite blob attachment `(slot, stub)` entries not yet hydrated into `files`.
-    pub dehydrated: Vec<(usize, DehydratedFile)>,
-    pub paths: Vec<PathAttachment>,
-    /// The staged code-context cards the draft carries, which a rewind must not drop.
-    pub context: Vec<ContextFile>,
-    pub quotes: Vec<PromptComment>,
-}
-
-impl SavedDraft {
-    /// The same words, pills, files, paths, context and quotes, wherever the caret is.
-    pub fn same_words(&self, other: &SavedDraft) -> bool {
-        self.entry == other.entry
-            && self.files == other.files
-            && self.dehydrated == other.dehydrated
-            && self.paths == other.paths
-            && self.context == other.context
-            && self.quotes == other.quotes
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.entry.text.trim().is_empty()
-            && self.files.is_empty()
-            && self.dehydrated.is_empty()
-            && self.paths.is_empty()
-            && self.context.is_empty()
-            && self.quotes.is_empty()
-    }
-}
 
 /// The Rewound toast's Undo: the server, session and rewind (`attempt`) it undoes.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -162,6 +131,8 @@ pub trait RewindHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback {
     fn queue_pending(&mut self, _session: &str, _message_id: &str, _tx: &mut Tx) {}
     fn withdraw_pending(&mut self, _session: &str, _message_id: &str, _tx: &mut Tx) {}
     fn fork_from_message(&mut self, _session: &str, _message_id: &str, _tx: &mut Tx) {}
+    fn fork_after_message(&mut self, _session: &str, _message_id: &str, _tx: &mut Tx) {}
+    fn open_question_revision(&mut self, _session: &str, _message_id: &str, _call_id: &str, _mode_fork: bool, _tx: &mut Tx) {}
 }
 
 fn on_server<R>(host: &mut dyn RewindHost, server: &str, f: impl FnOnce(&mut dyn RewindHost) -> R) -> Option<R> {
@@ -222,42 +193,7 @@ pub fn can_redo_session(host: &dyn RewindHost) -> bool {
     can_rewind_session(host, id) && !host.rewind().busy_on(host.rewind_server(), id) && host.session(id).is_some_and(SessionInfo::has_revert)
 }
 
-/// Builds the composer draft to restore from user message `(id, body)` using `host` for
-/// session-mention titles and skill ID resolution.
-pub fn draft_from_message(host: &dyn RewindHost, id: &str, body: &str) -> SavedDraft {
-    draft_from_message_with(id, body, |sid| host.mention_title(sid), |val| host.resolve_skill_id(val).map(str::to_owned))
-}
-
-/// Pure builder for restoring a [`SavedDraft`] from user message `(id, body)`.
-pub fn draft_from_message_with(
-    id: &str,
-    body: &str,
-    mention_title: impl Fn(&str) -> Option<String>,
-    resolve_skill_id: impl Fn(&str) -> Option<String>,
-) -> SavedDraft {
-    let paths = mention::user_path_attachments(id).to_vec();
-    let mut clean = body;
-    for p in paths.iter().rev() {
-        let line = format!("Attached file: `{}`", p.path);
-        if let Some(head) = clean.strip_suffix(&line) {
-            clean = head.strip_suffix('\n').unwrap_or(head);
-        }
-    }
-    let (shown, pills) = restore_pills(id, clean, mention_title, resolve_skill_id);
-    let caret = shown.len();
-    SavedDraft {
-        entry: Entry { text: shown, pills },
-        caret,
-        files: model::user_files(id).to_vec(),
-        dehydrated: Vec::new(),
-        paths,
-        context: Vec::new(),
-        quotes: model::user_comments(id).to_vec(),
-    }
-}
-
-/// Rewinds `session` to user message `message_id` (the message menu's Undo or Revert to here),
-/// or withdraws it when it's still in the inbox.
+/// Rewinds `session` to user or assistant message `message_id` (or withdraws a pending steer).
 pub fn rewind_to(host: &mut dyn RewindHost, session: &str, message_id: &str, _tx: &mut Tx) {
     close_message_menu(host);
     if !can_rewind_session(host, session) || host.rewind().busy_on(host.rewind_server(), session) {
@@ -274,9 +210,16 @@ pub fn rewind_to(host: &mut dyn RewindHost, session: &str, message_id: &str, _tx
         step_revert(host, session, Event::Requested { operation, now });
         return;
     }
-    let Some(body) = host.transcript(session).and_then(|t| {
-        t.messages.iter().find_map(|m| match m {
-            Message::User { id, text } if id == message_id => Some(text.as_cow().into_owned()),
+    enum RewindTarget {
+        User(String),
+        Assistant,
+    }
+    let revert = host.session(session).and_then(SessionInfo::revert);
+    let Some(target) = host.transcript(session).and_then(|t| {
+        let shown = t.visible_len(revert);
+        t.messages[..shown].iter().find_map(|m| match m {
+            Message::User { id, text } if id == message_id => Some(RewindTarget::User(text.as_cow().into_owned())),
+            Message::Assistant(a) if a.id == message_id => Some(RewindTarget::Assistant),
             _ => None,
         })
     }) else {
@@ -286,23 +229,73 @@ pub fn rewind_to(host: &mut dyn RewindHost, session: &str, message_id: &str, _tx
     let prior = session_revert_owned(host, session);
     let owns = host.owns_draft(session);
     let prior_draft = if owns { host.capture_draft(session) } else { SavedDraft::default() };
-    let restored = draft_from_message(host, message_id, &body);
+    let (restored, restore_to_composer) = match target {
+        RewindTarget::User(body) => (draft_from_message(host, message_id, &body), true),
+        RewindTarget::Assistant => (prior_draft.clone(), false),
+    };
     let stopped = host.stop_running_family(session);
     let server = host.rewind_server().to_owned();
     let attempt = host.rewind_mut().sessions.entry((server.clone(), session.to_owned())).or_default().next_attempt();
 
-    // Shown on the press: the rows leave, the prompt comes back, the toast offers Undo.
+    // Shown on the press: the rows leave, the prompt comes back (if user message), the toast offers Undo.
     if host.is_simulated() {
         host.clear_playback(session);
     }
     host.set_session_revert(session, Some(message_id.to_owned()));
-    if owns { host.exit_shell(); host.apply_draft(session, restored.clone()); }
+    if owns && restore_to_composer { host.exit_shell(); host.apply_draft(session, restored.clone()); }
     let toast = host.toast_rewound(UndoRewind { server, session: session.to_owned(), attempt });
 
-    let rollback = Rollback { revert: prior.clone(), stopped, draft: owns.then(|| prior_draft.clone()), left: Some(restored.clone()), toast: Some(toast) };
+    let rollback = Rollback {
+        revert: prior.clone(),
+        stopped,
+        draft: (owns && restore_to_composer).then(|| prior_draft.clone()),
+        left: restore_to_composer.then(|| restored.clone()),
+        toast: Some(toast),
+    };
     let operation = Operation::Rewind { message: message_id.to_owned(), prior, draft: prior_draft, restored, rollback };
     let now = host.clock();
     step_revert(host, session, Event::Requested { operation, now });
+}
+
+/// Returns the ID of the next visible message strictly after `message_id` before any active
+/// staged revert boundary (`Keep & revert after`).
+pub fn next_visible_message_id(host: &dyn RewindHost, session: &str, message_id: &str) -> Option<String> {
+    let revert = host.session(session).and_then(SessionInfo::revert);
+    let t = host.transcript(session)?;
+    let shown = t.visible_len(revert);
+    let pos = t.messages[..shown].iter().position(|m| m.id() == message_id)?;
+    t.messages[pos + 1..shown]
+        .iter()
+        .find(|m| matches!(m, Message::User { .. } | Message::Assistant(_) | Message::Note { .. }))
+        .map(|m| m.id().to_owned())
+}
+
+/// Resumes execution from the active staged revert boundary (`POST /api/session/:id/resume`).
+pub fn resume_from_here(host: &mut dyn RewindHost, tx: &mut Tx) -> bool {
+    let Some(session) = host.active_session_id().map(str::to_owned) else { return false };
+    resume_session(host, &session, tx)
+}
+
+/// Resumes execution for `session` from its active staged revert boundary.
+pub fn resume_session(host: &mut dyn RewindHost, session: &str, _tx: &mut Tx) -> bool {
+    if !can_rewind_session(host, session)
+        || host.rewind().busy_on(host.rewind_server(), session)
+        || !host.session(session).is_some_and(SessionInfo::has_revert)
+    {
+        return false;
+    }
+    if host.is_simulated() {
+        host.set_session_revert(session, None);
+        step_revert(host, session, Event::Committed);
+        host.dismiss_rewound_toast(session);
+        return true;
+    }
+    let ticket = Ticket { kind: TicketKind::Resume, session: session.to_owned(), attempt: 0 };
+    if !host.send_write(Write::Tracked { ticket, write: Box::new(Write::Resume { session: session.to_owned() }) }) {
+        host.toast_fail(opencode_i18n::t!("common.requestFailed").to_owned(), host.status_text().to_owned());
+        return false;
+    }
+    true
 }
 
 /// `/undo` and `⌘K → Undo`: rewinds to the newest user message before the session's boundary,
@@ -429,7 +422,10 @@ fn revert_effect(host: &mut dyn RewindHost, session: &str, effect: Effect) {
         // prompt comes back unless something was typed over the rolled-back draft since.
         Effect::Land { attempt, boundary, rolled_back, restored } => {
             host.set_session_revert(session, Some(boundary));
-            if host.owns_draft(session) && host.capture_draft(session).same_words(&rolled_back) {
+            if !restored.same_words(&rolled_back)
+                && host.owns_draft(session)
+                && host.capture_draft(session).same_words(&rolled_back)
+            {
                 host.exit_shell();
                 host.apply_draft(session, restored);
             }
@@ -640,10 +636,16 @@ fn message_menu(host: &dyn RewindHost, session: &str, mid: &str) -> Option<Menu>
 pub fn message_items(host: &dyn RewindHost, session: &str, mid: &str, mut menu: Menu) -> Option<Menu> {
     let now_ms = host.now_ms();
     if let Some(reply) = reply_body(host, session, mid) {
+        let root = can_rewind_session(host, session);
+        let busy = host.rewind().busy_on(host.rewind_server(), session);
         if let Some(when) = sent_label(mid, now_ms) {
             menu = menu.group(when).separator();
         }
-        return Some(menu.item(Item::new("copy", opencode_i18n::t!("ui.message.copyMessage")).icon(&ic::OUTLINE_COPY).enabled(!reply.trim().is_empty())));
+        menu = menu.item(Item::new("copy", opencode_i18n::t!("ui.message.copyMessage")).icon(&ic::OUTLINE_COPY).enabled(!reply.trim().is_empty()));
+        if !root {
+            return Some(menu);
+        }
+        return Some(append_assistant_step_items(host, session, mid, busy, menu));
     }
     let delivered = message_body(host, session, mid);
     let pending = delivered.is_none();
@@ -677,6 +679,9 @@ pub fn message_items(host: &dyn RewindHost, session: &str, mid: &str, mut menu: 
 
 /// Runs message item `id` ([`message_items`]) on message `mid`.
 pub fn run_message_item(host: &mut dyn RewindHost, sid: &str, mid: &str, id: &str, tx: &mut Tx) {
+    if actions::run_extended_item(host, sid, mid, id, tx) {
+        return;
+    }
     match id {
         "queue" => host.queue_pending(sid, mid, tx),
         "copy" => {
@@ -728,67 +733,6 @@ fn message_body(host: &dyn RewindHost, session: &str, mid: &str) -> Option<Strin
         Message::User { id, text } if id == mid => Some(text.as_cow().into_owned()),
         _ => None,
     })
-}
-
-fn restore_pills(
-    id: &str,
-    body: &str,
-    mention_title: impl Fn(&str) -> Option<String>,
-    resolve_skill_id: impl Fn(&str) -> Option<String>,
-) -> (String, Vec<(Range<usize>, String)>) {
-    enum SpanKind<'b> {
-        Recorded(MentionKind),
-        Session(&'b str),
-    }
-    let mentions = mention::user_mentions(id);
-    let attachments = model::user_file_mentions(id);
-    let mut marks: Vec<(Range<usize>, SpanKind<'_>)> = session_view::user_parts::recorded_mentions(body, &mentions)
-        .map(|m| (m.range.clone(), SpanKind::Recorded(m.kind)))
-        .collect();
-    marks.extend(mention::session_tokens(body).into_iter().map(|(r, sid)| (r, SpanKind::Session(sid))));
-    marks.sort_by_key(|(r, _)| r.start);
-    let mut out = String::with_capacity(body.len());
-    let mut pills = Vec::new();
-    let mut at = 0;
-    for (r, kind) in marks {
-        if r.start < at {
-            continue;
-        }
-        out.push_str(&body[at..r.start]);
-        let start = out.len();
-        let raw = &body[r.clone()];
-        let pill_id = match kind {
-            SpanKind::Session(sid) => {
-                match mention_title(sid) {
-                    Some(title) => out.push_str(&format!("@{title}")),
-                    None => out.push_str(raw),
-                }
-                format!("session:{sid}")
-            }
-            SpanKind::Recorded(mk) => {
-                out.push_str(raw);
-                let val = raw.strip_prefix('@').unwrap_or(raw);
-                match mk {
-                    MentionKind::Agent => format!("agent:{val}"),
-                    MentionKind::Skill => {
-                        let sid = resolve_skill_id(val);
-                        format!("skill:{}", sid.as_deref().unwrap_or(val))
-                    }
-                    MentionKind::File | MentionKind::Image | MentionKind::Directory => {
-                        match attachments.get(&body[..r.start].encode_utf16().count()) {
-                            Some(key) => format!("attachment:{key}"),
-                            None => format!("file:{val}"),
-                        }
-                    }
-                    MentionKind::Session => format!("session:{val}"),
-                }
-            }
-        };
-        pills.push((start..out.len(), pill_id));
-        at = r.end;
-    }
-    out.push_str(&body[at..]);
-    (out, pills)
 }
 
 /// When a user message was sent, as its menu names it (`session_view::timeline::sent_label`).

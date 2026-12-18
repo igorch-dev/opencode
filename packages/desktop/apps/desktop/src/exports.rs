@@ -43,7 +43,7 @@ pub(crate) use crate::session::{
     pages as session_pages,
     timeline::{
         agent_rows, auto_accept, diagram, find, fork, genui, message_nav, permission, question,
-        rewind, subagents, todos, tool_open,
+        question_revision, rewind, subagents, todos, tool_open,
     },
 };
 

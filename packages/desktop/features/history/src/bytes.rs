@@ -170,10 +170,17 @@ impl ForkState {
         } = &self.machine.state
         {
             total = total.saturating_add(session.capacity());
-            if let fork_m::Boundary::Before { message, draft } = boundary {
-                total = total
-                    .saturating_add(message.capacity())
-                    .saturating_add(saved_draft_bytes(draft, seen_bytes));
+            match boundary {
+                fork_m::Boundary::Full => {}
+                fork_m::Boundary::Before { message, draft } => {
+                    total = total.saturating_add(message.capacity());
+                    if let Some(d) = draft {
+                        total = total.saturating_add(saved_draft_bytes(d, seen_bytes));
+                    }
+                }
+                fork_m::Boundary::After { message } => {
+                    total = total.saturating_add(message.capacity());
+                }
             }
         }
         total

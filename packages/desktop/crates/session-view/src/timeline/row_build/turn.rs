@@ -303,7 +303,7 @@ impl RowSpec {
                     detail_of: &|mi| {
                         group_hash::detail_of(s, t, mi..mi + 1, &detail, script_diffs, flatten_cm)
                     },
-                    action_ver: &|id| s.tool_row_action_version(id),
+                    action_ver: &|id| s.tool_row_action_version(id) ^ s.question_row_action_version(&t.session, id).rotate_left(13),
                     session_dir: &|| s.session_directory(&t.session),
                     copied: &|| crate::copied::stamp(s),
                     store: &|w, ver_hash, dep_end, id| {

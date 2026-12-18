@@ -541,8 +541,13 @@ impl App {
         }
         if let Some(b) = boundary.as_deref() { self.unpack_cold_for_revert(sid, b); }
         if ty == "session.revert.committed" {
+            if !data["question"].is_null() {
+                reread_inbox = true;
+            }
             if let Some(to) = data["to"].as_str() {
-                self.note_unloaded_revert(sid, to);
+                if data["question"].is_null() {
+                    self.note_unloaded_revert(sid, to);
+                }
                 if let Some(inbox) = self.inboxes.get_mut(sid) && !inbox.items.is_empty() {
                     changed |= inbox.retain_items(|i| i.id.as_str() < to);
                     reread_inbox = true;

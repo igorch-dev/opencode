@@ -9,7 +9,7 @@ use rune_update::config::{
     UpdaterConfig as RuneUpdaterConfig,
 };
 const DEFAULT_SERVICE_URL: &str = "https://opencode.ai/update";
-use rune_update::feed::{AnomalyFeed, AnomalyProtocol, Feed, allowed_update_url, is_loopback_http};
+use rune_update::feed::{AnomalyFeed, AnomalyProtocol, Feed, GitHubReleasesFeed, allowed_update_url, is_loopback_http};
 use rune_update::hooks::{ExternalOpen, ProfileLease, UpdateHooks};
 use rune_update::model::BuildChannel;
 use rune_update::trust::{MacTeamPolicy, SignatureMode, TrustPolicy, WindowsPublisherPolicy};
@@ -163,8 +163,26 @@ pub(crate) fn is_nix_install() -> bool {
     }
 }
 
+pub(crate) fn is_fork_version(version: &str) -> bool {
+    version.contains("-question.")
+}
+
+pub(crate) fn is_fork_release_build() -> bool {
+    is_fork_version(crate::build_version())
+}
+
+pub(crate) fn service_url_for_version(version: &str, debug_override: Option<String>) -> String {
+    debug_override.unwrap_or_else(|| {
+        if is_fork_version(version) {
+            "https://github.com/igorch-dev/opencode".to_owned()
+        } else {
+            DEFAULT_SERVICE_URL.to_owned()
+        }
+    })
+}
+
 pub(crate) fn active_service_url() -> String {
-    debug_feed().unwrap_or_else(|| DEFAULT_SERVICE_URL.to_owned())
+    service_url_for_version(crate::build_version(), debug_feed())
 }
 
 fn is_unified_service(service_base: &str) -> bool {
@@ -318,7 +336,7 @@ pub(crate) fn build_updater_config() -> RuneUpdaterConfig {
     let windows_publisher = {
         #[cfg(windows)]
         {
-            if loopback_debug {
+            if loopback_debug || is_fork_release_build() {
                 WindowsPublisherPolicy::Disabled
             } else {
                 WindowsPublisherPolicy::AnyOf(
@@ -348,6 +366,9 @@ pub(crate) fn build_updater_config() -> RuneUpdaterConfig {
 }
 
 pub(crate) fn build_feed(service: &str, feed_channel: &str) -> Arc<dyn Feed> {
+    if debug_feed().is_none() && is_fork_release_build() {
+        return Arc::new(GitHubReleasesFeed::latest_download("igorch-dev", "opencode"));
+    }
     let unified = is_unified_service(service);
     let artifact = if unified { "desktop" } else { "desktop-rune" };
     let protocol = if unified {

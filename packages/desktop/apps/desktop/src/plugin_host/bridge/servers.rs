@@ -603,6 +603,7 @@ pub fn dialog_shows(app: &App) -> bool {
         || app.kernel.slots.get(&crate::switcher::SWITCHER).is_open()
         || app.kernel.slots.get(&crate::project_switcher::PROJECT_SWITCHER).is_open()
         || app.kernel.slots.get(&crate::fork::FORK).is_open()
+        || app.kernel.slots.get(&crate::question_revision::QUESTION_REVISION).is_open()
         || app.kernel.slots.get(&crate::message_nav::JUMP).open()
         || app.kernel.slots.get(&crate::session_menu::MENUS).confirming().is_some()
         || app.kernel.slots.get(&crate::connect::CONNECT).is_modal_open()

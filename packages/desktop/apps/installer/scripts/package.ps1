@@ -237,7 +237,11 @@ if ($Payload) {
         }
         if ($reported -ne "opencode-rune $version ($channel)") { throw "opencode-desktop --version reported '$reported', expected 'opencode-rune $version ($channel)'" }
     }
-    if ($env:OPENCODE_RUNE_BUNDLE_CLI -ne '0') {
+    if ($env:OPENCODE_RUNE_CLI_BIN) {
+        $cliSrc = (Resolve-Path $env:OPENCODE_RUNE_CLI_BIN).Path
+        Copy-Item $cliSrc (Join-Path $stage 'opencode-cli.exe') -Force
+        Set-Content -Path (Join-Path $stage 'opencode-cli.version') -Value $version -NoNewline
+    } elseif ($env:OPENCODE_RUNE_BUNDLE_CLI -ne '0') {
         $js = if (Get-Command bun -ErrorAction SilentlyContinue) { 'bun' } elseif (Get-Command node -ErrorAction SilentlyContinue) { 'node' } else { throw 'Need bun or node on PATH to fetch bundled opencode-cli.' }
         & $js (Join-Path $root 'scripts/fetch-cli.mjs') --target "windows-$Arch" --dest $stage --channel $channel
         if ($LASTEXITCODE -ne 0) { throw 'fetching bundled opencode-cli failed' }

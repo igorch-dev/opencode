@@ -275,6 +275,14 @@ fn settled(s: &mut App, ticket: Ticket, result: Result<Option<SessionInfo>, open
         }
         TicketKind::Revert => s.revert_settled(session, attempt, result.map(|_| ())),
         TicketKind::Fork => fork::settled(s, attempt, result, tx),
+        TicketKind::QuestionRevise => crate::question_revision::settled(s, attempt, result, tx),
+        TicketKind::Resume => {
+            if let Err(e) = result {
+                status_toast::from_wire(s, e);
+            } else {
+                opencode_feature_history::RewindHost::dismiss_rewound_toast(s, session);
+            }
+        }
         TicketKind::Inbox => s.queue_settled(session, attempt, result.map(|_| ()).map_err(Some), Some(tx)),
         TicketKind::View => crate::session_viewed::settled(s, session, attempt, result),
         TicketKind::TakeBack => crate::rewind::take_back::settled(s, session, attempt, result.is_ok()),

@@ -237,16 +237,37 @@ impl Server {
         Ok((name, json))
     }
 
-    /// Forks `session` before `before` (`POST /api/session/:id/fork`).
-    pub fn fork_session(&self, session: &str, before: Option<&str>) -> Result<SessionInfo, WireError> {
-        let body = match before {
-            Some(id) => serde_json::json!({ "before": id }),
-            None => serde_json::json!({}),
+    /// Forks `session` (`POST /api/session/:id/fork`) either whole, strictly before `before`,
+    /// or through `after` (keeping that message).
+    pub fn fork_session(&self, session: &str, before: Option<&str>, after: Option<&str>) -> Result<SessionInfo, WireError> {
+        let body = match (before, after) {
+            (Some(id), _) => serde_json::json!({ "before": id }),
+            (None, Some(id)) => serde_json::json!({ "after": id }),
+            (None, None) => serde_json::json!({}),
         };
         let path = format!("/api/session/{session}/fork");
         let v = self.write_within("POST", &path, Some(body), FORK_TIMEOUT)?;
         let info = model::parse_session(v.get("data").unwrap_or(&v));
         if info.id.is_empty() { Err(WireError::new("POST", &path, WireKind::Shape("no session in the reply".into()))) } else { Ok(info) }
+    }
+
+    /// Revises an answered question tool call (`POST /api/session/:id/question/revise`), either
+    /// forking into a new session (`mode: "fork"`) or interrupting/waiting first when `settle` is
+    /// set (`mode: "revert"` while running) and continuing in place.
+    pub fn revise_question(&self, session: &str, body: Value, settle: bool) -> Result<SessionInfo, WireError> {
+        if settle {
+            self.interrupt(session)?;
+            self.wait(session)?;
+        }
+        let path = format!("/api/session/{session}/question/revise");
+        let v = self.write_within("POST", &path, Some(body), FORK_TIMEOUT)?;
+        let info = model::parse_session(v.get("data").unwrap_or(&v));
+        if info.id.is_empty() { Err(WireError::new("POST", &path, WireKind::Shape("no session in the reply".into()))) } else { Ok(info) }
+    }
+
+    /// Resumes execution at a reverted session boundary (`POST /api/session/:id/resume`).
+    pub fn resume_session(&self, session: &str) -> Result<(), WireError> {
+        self.write_within("POST", &format!("/api/session/{session}/resume"), None, REVERT_TIMEOUT).map(|_| ())
     }
 
     /// Replies to structured form `form` in `session` (`POST /api/session/:id/form/:form/reply`).

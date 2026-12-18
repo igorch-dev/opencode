@@ -17,51 +17,109 @@ defaults:
     shell: bash
 
 jobs:
+  build-web:
+    if: github.ref == 'refs/heads/question-history'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          persist-credentials: false
+
+      - uses: ./.github/actions/setup-bun
+
+      - name: Install Rust toolchain
+        working-directory: packages/desktop
+        run: |
+          rustup toolchain install
+          rustup target add wasm32-unknown-unknown
+
+      - name: Test answer revision and file rollback
+        working-directory: packages/core
+        run: bun test test/session-revert.test.ts test/tool-question.test.ts
+
+      - name: Test Fork and Revert in the terminal
+        working-directory: packages/tui
+        run: bun test test/session-history.test.tsx test/session-question-revision.test.tsx test/session-fork-pending.test.tsx test/cli/tui/form.test.tsx test/session-interrupt-undo.test.tsx
+
+      - name: Run Desktop guardrails
+        working-directory: packages/desktop
+        run: bash scripts/guardrails.sh
+
+      - id: bindgen
+        name: Read wasm-bindgen version
+        working-directory: packages/desktop
+        run: echo "version=$(grep -A1 '^name = "wasm-bindgen"$' Cargo.lock | sed -n 's/^version = "\(.*\)"/\1/p')" >> "$GITHUB_OUTPUT"
+
+      - name: Restore wasm-bindgen-cli cache
+        id: bindgen-cache
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830
+        with:
+          path: ~/.cargo/bin/wasm-bindgen
+          key: wasm-bindgen-linux-x64-${{ steps.bindgen.outputs.version }}
+
+      - name: Install wasm-bindgen-cli
+        if: steps.bindgen-cache.outputs.cache-hit != 'true'
+        working-directory: packages/desktop
+        env:
+          WASM_BINDGEN_VERSION: ${{ steps.bindgen.outputs.version }}
+        run: cargo install wasm-bindgen-cli --version "$WASM_BINDGEN_VERSION" --locked
+
+      - name: Build Rune Web
+        working-directory: packages/desktop
+        shell: pwsh
+        env:
+          CARGO_INCREMENTAL: "0"
+          OPENCODE_WEB_FAST: "0"
+        run: scripts/web.ps1 -NoServe -Out "$env:RUNNER_TEMP/web"
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: build-web
+          path: ${{ runner.temp }}/web
+          if-no-files-found: error
+          retention-days: 2
+
   build:
+    needs: build-web
     if: github.ref == 'refs/heads/question-history'
     strategy:
       fail-fast: false
       matrix:
         include:
-          - runner: ubuntu-22.04
+          - runner: ubuntu-24.04
             target: linux-x64
           - runner: windows-2025
             target: windows-x64
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 45
+    timeout-minutes: 90
     env:
       OPENCODE_TARGET: ${{ matrix.target }}
       OPENCODE_CHANNEL: latest
+      OPENCODE_RUNE_BUILD_CHANNEL: stable
+      CARGO_INCREMENTAL: "0"
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
         with:
           persist-credentials: false
+
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: build-web
+          path: ${{ runner.temp }}/build-web
+
       - uses: ./.github/actions/setup-bun
+
       - name: Set fork version
-        run: echo "OPENCODE_VERSION=$(node -p "require('./package.json').version")-question.${GITHUB_RUN_NUMBER}" >> "$GITHUB_ENV"
-      - name: Test answer revision and file rollback
-        working-directory: packages/core
-        run: bun test test/session-revert.test.ts test/tool-question.test.ts
-      - name: Test Fork and Revert in the terminal
-        working-directory: packages/tui
-        run: bun test test/session-history.test.tsx test/session-question-revision.test.tsx test/session-fork-pending.test.tsx test/cli/tui/form.test.tsx test/session-interrupt-undo.test.tsx
-      - name: Test Fork and Revert in the web/desktop session state
-        working-directory: packages/app
-        run: bun test src/session/fork-machine.test.ts src/session/revert-machine.test.ts
-      - name: Test Fork and Revert in session-ui
-        working-directory: packages/session-ui
-        run: bun test src/message/action-machine.test.ts src/timeline/
-      - name: Test Desktop packaging and updater configuration
-        working-directory: packages/desktop
         run: |
-          bun run typecheck
-          bun run test
-      - name: Test Desktop updater state machine
-        working-directory: packages/gui-plugins
-        run: |
-          bun run typecheck
-          bun test src/updater
+          v=$(node -p "require('./package.json').version")-question.${GITHUB_RUN_NUMBER}
+          echo "OPENCODE_VERSION=$v" >> "$GITHUB_ENV"
+          echo "OPENCODE_RUNE_VERSION=$v" >> "$GITHUB_ENV"
+
       - name: Build and package CLI
+        env:
+          OPENCODE_WEB_DIR: ${{ runner.temp }}/build-web
+          GH_TOKEN: ${{ github.token }}
         run: |
           bun run packages/cli/script/build.ts --single --skip-install
           bin="$PWD/packages/cli/dist/cli-$OPENCODE_TARGET/bin"
@@ -75,60 +133,68 @@ jobs:
           else
             tar -C "$bin" -czf "artifacts/opencode-$OPENCODE_TARGET.tar.gz" opencode
           fi
+
       - name: Exercise the native CLI updater on a disposable executable
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          previous=$(gh release view --repo "$GITHUB_REPOSITORY" --json tagName --jq .tagName)
+          previous=$(gh release view --repo "$GITHUB_REPOSITORY" --json tagName --jq .tagName 2>/dev/null || true)
           [[ $previous =~ ^v[0-9]+\.[0-9]+\.[0-9]+-question\.[0-9]+$ ]] || exit 0
           if [[ "$RUNNER_OS" == Windows ]]; then exe=opencode.exe; else exe=opencode; fi
           probe=$(mktemp -d)
           cp "packages/cli/dist/cli-$OPENCODE_TARGET/bin/$exe" "$probe/$exe"
           "$probe/$exe" upgrade "$previous"
           test "$("$probe/$exe" --version | tr -d '\r')" = "opencode $previous"
-      - name: Install Linux desktop packaging dependencies
-        if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends rpm
-      - name: Build bundled CLI baseline for Desktop
-        env:
-          OPENCODE_TARGET: ${{ matrix.target }}-baseline
-        run: bun run packages/cli/script/build.ts --skip-install
-      - name: Build Desktop
+
+      - name: Install Rust toolchain and stamp Desktop crate versions
         working-directory: packages/desktop
-        env:
-          NODE_OPTIONS: --max-old-space-size=4096
-        run: bun run build
-      - name: Pack and verify Desktop
-        working-directory: packages/desktop
-        env:
-          OPENCODE_DESKTOP_INSTALLER: '1'
         run: |
-          bun run pack
-          test "$(tr -d '\r\n' < resources/opencode-cli.version)" = "$OPENCODE_VERSION"
-          bun -e '
-            import { YAML } from "bun";
-            import { existsSync, readFileSync } from "node:fs";
-            import path from "node:path";
-            const win = process.env.RUNNER_OS === "Windows";
-            const unpacked = win ? "dist/win-unpacked/resources/app-update.yml" : "dist/linux-unpacked/resources/app-update.yml";
-            const feedCfg = YAML.parse(readFileSync(unpacked, "utf8")) as Record<string, unknown> | null;
-            if (!feedCfg || feedCfg.provider !== "github" || feedCfg.owner !== "igorch-dev" || feedCfg.repo !== "opencode") {
-              throw new Error("Unexpected app-update.yml: " + JSON.stringify(feedCfg));
-            }
-            const manifestName = win ? "latest.yml" : "latest-linux.yml";
-            const outDir = path.resolve("../../dist/desktop");
-            const manifest = YAML.parse(readFileSync(path.join(outDir, manifestName), "utf8")) as Record<string, unknown> | null;
-            if (!manifest || manifest.version !== process.env.OPENCODE_VERSION || !manifest.sha512 || typeof manifest.path !== "string") {
-              throw new Error("Invalid " + manifestName + ": " + JSON.stringify(manifest));
-            }
-            if (!existsSync(path.join(outDir, manifest.path))) {
-              throw new Error("Missing installer referenced by manifest: " + manifest.path);
-            }
-            if (win && !existsSync(path.join(outDir, manifest.path + ".blockmap"))) {
-              throw new Error("Missing Windows differential blockmap for " + manifest.path);
-            }
-          '
-          cp -v ../../dist/desktop/* ../../artifacts/
+          rustup toolchain install
+          apps/desktop/scripts/set-crate-version.sh "$PWD" "$OPENCODE_RUNE_VERSION"
+
+      - name: Install Linux Desktop dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang cmake pkg-config nasm binutils zstd jq \
+            libfontconfig1-dev libxkbcommon-dev libwayland-dev libx11-dev libxcb1-dev libdbus-1-dev libudev-dev libssl-dev rpm squashfs-tools
+          bash packages/desktop/scripts/setup-linux-zig-cc.sh --glibc 2.31 --mode desktop
+
+      - name: Build and package Linux Desktop
+        if: runner.os == 'Linux'
+        working-directory: packages/desktop
+        run: |
+          pins=$(RESOLVE_BROWSER=true RESOLVE_CEF=true RESOLVE_OFFICE=true bash ../../.github/release/engine-feed.sh --resolve-linux-pins x64)
+          b_sha=$(sed -n 's/^browser_wrapper_sha256=//p' <<< "$pins")
+          c_sha=$(sed -n 's/^browser_cef_sha256=//p' <<< "$pins")
+          o_sha=$(sed -n 's/^office_sha256=//p' <<< "$pins")
+          for h in "$b_sha" "$c_sha" "$o_sha"; do [[ "$h" =~ ^[0-9a-f]{64}$ ]] || { echo "Invalid Linux engine pin: $h" >&2; exit 1; }; done
+          export OPENCODE_BROWSER_ENGINE_TRUST="sha256:$b_sha"
+          export OPENCODE_BROWSER_CEF_TRUST="sha256:$c_sha"
+          export OPENCODE_OFFICE_ENGINE_TRUST="sha256:$o_sha"
+          cargo build --locked -p opencode-desktop --profile release-thin
+          mkdir -p "$RUNNER_TEMP/raw"
+          export OPENCODE_RUNE_CLI_BIN="$GITHUB_WORKSPACE/packages/cli/dist/cli-linux-x64/bin/opencode"
+          OPENCODE_RUNE_MAX_GLIBC=2.31 OPENCODE_LINUX_REQUIRE_ZST=1 \
+            bash apps/desktop/scripts/package-linux.sh "target/release-thin/opencode-desktop" "$RUNNER_TEMP/raw"
+          stem="$RUNNER_TEMP/raw/OpenCode-Rune-$OPENCODE_RUNE_VERSION-linux-x64"
+          mv "$stem.AppImage" "$GITHUB_WORKSPACE/artifacts/opencode-desktop-linux-x86_64.AppImage"
+          mv "$stem.deb" "$GITHUB_WORKSPACE/artifacts/opencode-desktop-linux-amd64.deb"
+          mv "$stem.rpm" "$GITHUB_WORKSPACE/artifacts/opencode-desktop-linux-x86_64.rpm"
+          mv "$stem.tar.zst" "$GITHUB_WORKSPACE/artifacts/opencode-desktop-linux-x86_64.tar.zst"
+
+      - name: Build and package Windows Desktop
+        if: runner.os == 'Windows'
+        working-directory: packages/desktop
+        shell: pwsh
+        run: |
+          $env:OPENCODE_RUNE_CLI_BIN = "$env:GITHUB_WORKSPACE/packages/cli/dist/cli-windows-x64/bin/opencode.exe"
+          & apps/installer/scripts/package.ps1 -Out "$env:RUNNER_TEMP/desktop-out" -Arch x64 -Profile release-thin
+          $stem = "$env:RUNNER_TEMP/desktop-out/OpenCode-Rune-$env:OPENCODE_RUNE_VERSION-windows-x64"
+          Move-Item "$stem-setup.exe" "$env:GITHUB_WORKSPACE/artifacts/opencode-desktop-win-x64.exe" -Force
+          Move-Item "$stem.tar.zst" "$env:GITHUB_WORKSPACE/artifacts/opencode-desktop-windows-x64.tar.zst" -Force
+          Move-Item "$stem.zip" "$env:GITHUB_WORKSPACE/artifacts/opencode-desktop-windows-x64.zip" -Force
+
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: package-${{ matrix.target }}
@@ -145,11 +211,13 @@ jobs:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
         with:
           persist-credentials: false
+
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
           pattern: package-*
           path: artifacts
           merge-multiple: true
+
       - name: Publish verified binaries
         working-directory: artifacts
         env:
@@ -157,6 +225,52 @@ jobs:
         run: |
           version=$(node -p "require('../package.json').version")-question.${GITHUB_RUN_NUMBER}
           tag="v$version"
+          python3 - "$version" "$tag" "$GITHUB_REPOSITORY" "$GITHUB_RUN_NUMBER" <<'PY'
+          import hashlib, json, os, sys
+
+          version, tag, repo, run_number = sys.argv[1:5]
+          base = f"https://github.com/{repo}/releases/download/{tag}"
+          target_files = {
+              "windows-x64-setup": "opencode-desktop-win-x64.exe",
+              "windows-x64-zst": "opencode-desktop-windows-x64.tar.zst",
+              "windows-x64": "opencode-desktop-windows-x64.zip",
+              "linux-x64-appimage": "opencode-desktop-linux-x86_64.AppImage",
+              "linux-x64-zst": "opencode-desktop-linux-x86_64.tar.zst",
+              "linux-x64-deb": "opencode-desktop-linux-amd64.deb",
+              "linux-x64-rpm": "opencode-desktop-linux-x86_64.rpm",
+          }
+          targets = {}
+          for key, filename in target_files.items():
+              if not os.path.isfile(filename):
+                  raise SystemExit(f"Missing expected desktop asset: {filename}")
+              h = hashlib.sha256()
+              with open(filename, "rb") as f:
+                  for chunk in iter(lambda: f.read(1024 * 1024), b""):
+                      h.update(chunk)
+              targets[key] = {
+                  "url": f"{base}/{filename}",
+                  "sha256": h.hexdigest(),
+                  "size": os.path.getsize(filename),
+              }
+
+          manifest = {
+              "schema": 1,
+              "app": "opencode",
+              "artifact": "desktop-rune",
+              "channel": "stable",
+              "sequence": int(run_number),
+              "release": {
+                  "version": version,
+                  "rollout_percent": 100,
+                  "required": False,
+                  "notes": f"OpenCode {version} (Question History fork).",
+                  "targets": targets,
+              },
+          }
+          with open("latest.json", "w", encoding="utf-8") as f:
+              json.dump(manifest, f, indent=2)
+              f.write("\n")
+          PY
           find . -maxdepth 1 -type f ! -name SHA256SUMS -printf '%f\n' | LC_ALL=C sort | xargs sha256sum > SHA256SUMS
           if ! gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             gh release create "$tag" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --draft --title "OpenCode $version" --notes "Terminal and Desktop question history with Fork and Revert. Linux x64 and Windows x64."

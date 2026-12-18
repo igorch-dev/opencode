@@ -264,6 +264,9 @@ impl App {
         }
         let wire = self.mention_wire();
         if wire.text.is_empty() && !self.composer_ext.attach.any() && !self.kernel.slots.get(&crate::quote::QUOTE).any() {
+            if self.queue_editing().is_none() && self.can_redo_session() {
+                self.resume_from_here(tx);
+            }
             return;
         }
         if self.composer_ext.attach.has_pending_uploads_for(

@@ -117,7 +117,7 @@ jobs:
             pm=$(node -p "require('./package.json').packageManager")
             [[ "$pm" =~ ^bun@[0-9]+\.[0-9]+\.[0-9]+$ ]]
             npm exec --yes --package="$pm" --call 'bun install --frozen-lockfile && cd packages/client && bun run generate && cd ../ui && bun run generate:icon-usage'
-            git add -- "${generated[@]}" packages/ui/src/icons/icon/icon-usage.generated.ts
+            git add -- "${generated[@]}" packages/ui/src/icons/icon/icon-usage.generated.ts packages/cli-rs
             git commit --no-verify -m "chore: merge upstream v$version"
             git push --no-verify origin HEAD:question-history
           fi

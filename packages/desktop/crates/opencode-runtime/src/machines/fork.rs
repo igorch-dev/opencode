@@ -22,14 +22,16 @@ pub enum Surface {
 pub enum Target {
     Full,
     Before(String),
+    After(String),
 }
 
-/// A fork's target with what its composer gets back: nothing for the whole history, the prompt
-/// for a prompt's fork (`SessionForkBoundary`).
+/// A fork's target with what its composer gets back: nothing for the whole history or `After`,
+/// the restored prompt when forked strictly before a user prompt (`SessionForkBoundary`).
 #[derive(Clone, Debug, PartialEq)]
 pub enum Boundary<D = SavedDraft> {
     Full,
-    Before { message: String, draft: D },
+    Before { message: String, draft: Option<D> },
+    After { message: String },
 }
 
 impl<D> Boundary<D> {
@@ -37,13 +39,21 @@ impl<D> Boundary<D> {
         match self {
             Boundary::Full => Target::Full,
             Boundary::Before { message, .. } => Target::Before(message.clone()),
+            Boundary::After { message } => Target::After(message.clone()),
         }
     }
 
     pub fn before_message(&self) -> Option<&str> {
         match self {
-            Boundary::Full => None,
             Boundary::Before { message, .. } => Some(message.as_str()),
+            Boundary::Full | Boundary::After { .. } => None,
+        }
+    }
+
+    pub fn after_message(&self) -> Option<&str> {
+        match self {
+            Boundary::After { message } => Some(message.as_str()),
+            Boundary::Full | Boundary::Before { .. } => None,
         }
     }
 }
@@ -78,9 +88,9 @@ pub enum Event<D = SavedDraft> {
 
 #[derive(Debug, PartialEq)]
 pub enum Effect<D = SavedDraft> {
-    /// Start `POST /api/session/:id/fork`; `before: None` copies the full history.
-    Start { attempt: Attempt, session: String, before: Option<String> },
-    /// Open the forked session, restoring `draft` when forked before a prompt (empty for full fork).
+    /// Start `POST /api/session/:id/fork`; `before`/`after` both `None` copies the full history.
+    Start { attempt: Attempt, session: String, before: Option<String>, after: Option<String> },
+    /// Open the forked session, restoring `draft` when forked before a prompt (empty otherwise).
     Open { forked: String, draft: Option<D> },
     CloseDialog,
     Fail { why: String },
@@ -102,6 +112,7 @@ impl<D: Clone> Fork<D> {
             (State::Idle, Event::Requested { surface, session, boundary, now }) => {
                 let attempt = self.seq.next();
                 let before = boundary.before_message().map(str::to_owned);
+                let after = boundary.after_message().map(str::to_owned);
                 self.state = State::Forking {
                     attempt,
                     surface,
@@ -109,13 +120,13 @@ impl<D: Clone> Fork<D> {
                     boundary,
                     due: now + TIMEOUT_SECS,
                 };
-                Effects::one(Effect::Start { attempt, session, before })
+                Effects::one(Effect::Start { attempt, session, before, after })
             }
             (State::Forking { attempt, surface, boundary, .. }, Event::Succeeded { attempt: a, forked }) if *attempt == a => {
                 let surface = *surface;
                 let draft = match boundary {
-                    Boundary::Full => None,
-                    Boundary::Before { draft, .. } => Some(draft.clone()),
+                    Boundary::Before { draft, .. } => draft.clone(),
+                    Boundary::Full | Boundary::After { .. } => None,
                 };
                 self.state = State::Idle;
                 let open = Effect::Open { forked, draft };

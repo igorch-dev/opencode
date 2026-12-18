@@ -703,7 +703,8 @@ pub(in super::super) fn turn_tail_ver_hash<S: TimelineHost>(
         .filter(|_| shown || interrupted || footer_vis)
         .map(|i| super::super::parts::reply_meta_stamp(s, t, i));
     let copied = crate::copied::is_copied_prefixed(s, "copy-", copy_id);
-    let footer_ver = s.message_footer_version();
+    let footer_ver = s.message_footer_version()
+        ^ s.assistant_actions_version(session, copy_id).rotate_left(17);
     let turn_media_ver = (shown && !interrupted && s.transcript_media()).then(|| {
         crate::media::turn::turn_media_stamp(
             s,

@@ -273,7 +273,8 @@ impl RowSpec {
                     let chip = reply.filter(|_| *sources && !*interrupted).and_then(|i| parts::sources_of(s, t, i));
                     let favicons = (chip.is_some() && ctx.sources_icons)
                         .then(|| s.media_store().markdown.version());
-                    let footer_ver = s.message_footer_version();
+                    let footer_ver = s.message_footer_version()
+                        ^ reply.map_or(0, |i| s.assistant_actions_version(&t.session, t.messages[i].id()).rotate_left(17));
                     let footer_info = (footer_ver != 0)
                         .then(|| super::tail::turn_footer_info(t, reply.unwrap_or(anchor), true))
                         .flatten();

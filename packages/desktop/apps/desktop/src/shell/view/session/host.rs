@@ -682,6 +682,22 @@ impl session_view::TimelineHost for App {
         let _paused = rune::tracked::Paused::new();
         rewind::user_actions_version(self, session, id)
     }
+    fn assistant_actions(&self, p: &palette::Pal, session: &str, message_id: &str) -> Option<rune::El> {
+        let _paused = rune::tracked::Paused::new();
+        rewind::assistant_actions(self, p, session, message_id)
+    }
+    fn assistant_actions_version(&self, session: &str, message_id: &str) -> u64 {
+        let _paused = rune::tracked::Paused::new();
+        rewind::assistant_actions_version(self, session, message_id)
+    }
+    fn question_row_action(&self, p: &palette::Pal, session: &str, call_id: &str) -> Option<rune::El> {
+        let _paused = rune::tracked::Paused::new();
+        rewind::question_row_action(self, p, session, call_id)
+    }
+    fn question_row_action_version(&self, session: &str, call_id: &str) -> u64 {
+        let _paused = rune::tracked::Paused::new();
+        rewind::question_row_action_version(self, session, call_id)
+    }
     fn user_status(&self, p: &palette::Pal, id: &str) -> Option<rune::El> {
         let _paused = rune::tracked::Paused::new();
         send_failed::footer(self, p, id)

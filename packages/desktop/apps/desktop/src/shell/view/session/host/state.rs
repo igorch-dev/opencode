@@ -296,7 +296,16 @@ pub(super) fn can_switch_model(app: &App) -> bool {
 #[inline]
 pub(super) fn tool_row_action_version(app: &App, id: &str) -> u64 {
     let _paused = rune::tracked::Paused::new();
-    u64::from(app.tool_step_showing(id))
+    let rewind_busy = match rune::Tracked::untracked(&app.route) {
+        Route::Session { id: sid, .. } => {
+            use crate::rewind::RewindHost;
+            let root = u64::from(crate::rewind::can_rewind_session(app, sid));
+            let busy = u64::from(app.rewind().busy_on(app.rewind_server(), sid));
+            root | (busy << 1)
+        }
+        _ => 0,
+    };
+    u64::from(app.tool_step_showing(id)) | (rewind_busy << 2)
 }
 
 #[inline]

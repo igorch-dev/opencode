@@ -202,6 +202,20 @@ impl Feature<App> for HistoryFeature {
         );
         builder.add_command(
             CommandEntry::<App>::from_key(
+                "session.resume",
+                opencode_i18n::key!("rune.session.resumeHere"),
+                crate::commands::order::RESUME,
+                |s, tx| {
+                    s.resume_from_here(tx);
+                },
+            )
+            .describe(opencode_i18n::key!("rune.session.resumeHereDescription"))
+            .slash("resume-here")
+            .section("session")
+            .when(App::can_redo_session),
+        );
+        builder.add_command(
+            CommandEntry::<App>::from_key(
                 "session.fork",
                 opencode_i18n::key!("command.session.fork"),
                 crate::commands::order::FORK,
@@ -254,7 +268,24 @@ impl Feature<App> for HistoryFeature {
         builder.register_slot(&MESSAGE_NAV);
         builder.register_slot(&JUMP);
         builder.register_slot(&crate::fork::FORK);
+        builder.register_slot(&crate::question_revision::QUESTION_REVISION);
         builder.register_slot(&crate::rewind::REWIND);
+        builder.register_overlay(
+            OverlayRegistration::<App>::new(crate::question_revision::QUESTION_REVISION_OVERLAY_ID)
+                .with_render(crate::overlays::layer::DIALOG, |s, cx| {
+                    if s.kernel.slots.get(&crate::question_revision::QUESTION_REVISION).is_open() {
+                        let p = &crate::palette::pal(s.dark(cx));
+                        crate::question_revision::view(s, p, cx)
+                    } else {
+                        Vec::new()
+                    }
+                })
+                .with_key_in(crate::overlays::key_band::MID, |s, ev, tx| {
+                    s.question_revision_key(ev, tx)
+                })
+                .after_key("overlay.diagram")
+                .with_dismiss(|s, _| s.close_question_revision(true)),
+        );
         builder.register_overlay(
             OverlayRegistration::<App>::new(crate::fork::FORK_OVERLAY_ID)
                 .with_render(crate::overlays::layer::DIALOG, |s, cx| {

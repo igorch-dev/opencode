@@ -191,6 +191,16 @@ fn patch_text_anchor(text: &str, path: &str) -> Option<Anchor> {
 /// to open: a press on the row itself folds the step open inline, as Desktop's does. An edit,
 /// write or patch shows in a card whose individual files have their own actions.
 pub fn action(s: &App, p: &Pal, session: &str, call: &session_view::tools::Call) -> Option<El> {
+    let open_btn = read_sidebar_action(s, p, session, call);
+    let step_btn = step_menu_action(s, p, session, call);
+    match (open_btn, step_btn) {
+        (Some(a), Some(b)) => Some(rune::row().gap(2.0).center_y().child(a).child(b)),
+        (Some(a), None) | (None, Some(a)) => Some(a),
+        (None, None) => None,
+    }
+}
+
+fn read_sidebar_action(s: &App, p: &Pal, session: &str, call: &session_view::tools::Call) -> Option<El> {
     let (id, name, status) = (call.id, call.name, call.status);
     if name != "read" || *status != ToolStatus::Completed {
         return None;
@@ -233,6 +243,50 @@ pub fn action(s: &App, p: &Pal, session: &str, call: &session_view::tools::Call)
                 s.open_tool_step(&step, t.clone(), tx);
             }
         }))
+}
+
+fn find_tool_message_id<'a>(s: &'a App, session: &str, call_id: &str) -> Option<&'a str> {
+    use opencode_kit::model::{Message, Part};
+    let t = rune::Tracked::untracked(&s.transcripts).get(session)?;
+    t.messages.iter().rev().find_map(|msg| match msg {
+        Message::Assistant(a) if a.completed.is_some() => a.parts.iter().any(|p| matches!(p, Part::Tool(tp) if tp.id.as_ref() == call_id)).then_some(a.id.as_str()),
+        _ => None,
+    })
+}
+
+fn step_menu_action(s: &App, p: &Pal, session: &str, call: &session_view::tools::Call) -> Option<El> {
+    if session.is_empty()
+        || !matches!(*call.status, ToolStatus::Completed | ToolStatus::Error)
+        || !crate::rewind::can_rewind_session(s, session)
+    {
+        return None;
+    }
+    let mid = find_tool_message_id(s, session, call.id)?.to_owned();
+    let busy = crate::rewind::RewindHost::rewind(s).busy_on(crate::rewind::RewindHost::rewind_server(s), session);
+    let sid = session.to_owned();
+    let anchor = format!("tool-more-{}", call.id);
+    let mut btn = rune::row()
+        .key(anchor.clone())
+        .role("button")
+        .label(opencode_i18n::t!("ui.message.moreActions"))
+        .help(opencode_i18n::t!("ui.message.moreActions"))
+        .help_above()
+        .size(24.0, 24.0)
+        .center()
+        .radius(6.0)
+        .hover(p.hover)
+        .press(p.pressed)
+        .hover_motion(Anim::INSTANT, Anim::INSTANT)
+        .group_opacity(if session_view::style::hover_none() { 1.0 } else { 0.0 }, 1.0)
+        .child(rune::icon(&rune_theme_opencode::icons::OUTLINE_DOTS, 14.0).color(p.icon_muted));
+    if busy {
+        btn = btn.inert().opacity(0.5);
+    } else {
+        btn = btn.on_press(move |s: &mut App, tx: &mut Tx| {
+            crate::rewind::open_step_menu_at(s, &sid, &mid, None, anchor.clone(), tx);
+        });
+    }
+    Some(btn)
 }
 
 /// After `cd`, a tool can report `foo.ts` for an edit to `subdir/foo.ts`. The

@@ -60,7 +60,7 @@ pub fn view<S: TimelineHost>(s: &S, p: &Pal, session: &str, id: &str, status: &T
             .child(text(opencode_i18n::t!("ui.messagePart.questions.dismissed")).key("dismissed").font(UI).color(p.faint)),
         // Failed another way: the tool error card every other tool's failure shows.
         Some(_) => col().key(key).w_full().child(crate::tools::error::card(s, p, session, &crate::tools::Call::from_payload(id, "question", status, payload))),
-        None => answered(s, p, &key, payload),
+        None => answered(s, p, session, id, &key, payload),
     }
 }
 
@@ -76,7 +76,7 @@ fn cached_answers(payload: &ToolPayload) -> std::rc::Rc<(Vec<String>, Option<Vec
     })
 }
 
-fn answered<S: TimelineHost>(s: &S, p: &Pal, key: &str, payload: &ToolPayload) -> El {
+fn answered<S: TimelineHost>(s: &S, p: &Pal, session: &str, call_id: &str, key: &str, payload: &ToolPayload) -> El {
     let qa = cached_answers(payload);
     let (questions, answers) = (&qa.0, &qa.1);
     let n = questions.len();
@@ -114,7 +114,25 @@ fn answered<S: TimelineHost>(s: &S, p: &Pal, key: &str, payload: &ToolPayload) -
             .on_press(set::<S>(key.to_owned(), true, format!("{key}/trigger")))
             .child(if open || crate::style::hover_none() { a } else { a.group_opacity(0.0, 1.0) });
     }
-    let mut c = col().key(key.to_owned()).w_full().child(trigger);
+    let action = answers.is_some().then(|| s.question_row_action(p, session, call_id)).flatten();
+    let header = if let Some(action) = action {
+        row()
+            .key("header")
+            .w_full()
+            .justify_between()
+            .gap(8.0)
+            .center_y()
+            .child(trigger)
+            .child(action)
+    } else {
+        trigger
+    };
+    let mut c = col()
+        .key(key.to_owned())
+        .w_full()
+        .hover_group_focus()
+        .hover_motion(crate::style::INSTANT, crate::style::INSTANT)
+        .child(header);
     if let (true, Some(answers)) = (open || shutting, answers) {
         let items = questions.iter().zip(answers).enumerate().map(|(i, (q, a))| {
             col()

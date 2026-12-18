@@ -13,8 +13,13 @@
 mod bytes;
 pub mod fork;
 pub mod message_nav;
+pub mod question_revision;
 pub mod rewind;
 
 pub use fork::{FORK_OVERLAY_ID, ForkHost, ForkModal, ForkState, ForkableMessage};
 pub use message_nav::{JUMP_OVERLAY_ID, MessageNav, MessageNavHost};
+pub use question_revision::{
+    QUESTION_REVISION_OVERLAY_ID, QuestionChoice, QuestionOption, QuestionRevisionHost,
+    QuestionRevisionModal, QuestionRevisionState, RevisionMode,
+};
 pub use rewind::{RewindHost, RewindState, SavedDraft, UndoRewind};

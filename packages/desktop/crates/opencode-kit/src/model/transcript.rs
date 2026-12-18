@@ -671,22 +671,27 @@ impl Transcript {
             }
             "session.revert.committed" => {
                 let to = d["to"].as_str()?;
+                let keep_boundary = !d["question"].is_null();
                 let unpacked = self.has_cold() && self.unpack_to_id_for_revert(to) > 0;
                 // Message IDs do not sort in transcript order, so cut only at the boundary itself;
                 // an unloaded boundary is replaced on the next head read (`opencode#68219`).
                 let Some(at) = self.hot_index_of(to) else {
                     return unpacked.then_some(0);
                 };
+                // Question revision preserves `to` itself (`retainBoundary`) with updated tool
+                // answers while dropping messages strictly after it; `reload_session` replaces the
+                // updated tool payload cleanly.
+                let cut = if keep_boundary { (at + 1).min(self.messages.len()) } else { at };
                 let was_synced = self.index.get_mut().is_synced(&self.messages, self.structural_rev);
-                clear_streaming_transcript(&self.messages[at..]);
+                clear_streaming_transcript(&self.messages[cut..]);
                 self.append_proofs.step(AppendEvent::ClearAll);
                 if was_synced {
-                    self.index.get_mut().before_truncate(at, &self.messages);
+                    self.index.get_mut().before_truncate(cut, &self.messages);
                 }
                 self.advance_structural_rev();
-                self.messages.truncate(at);
+                self.messages.truncate(cut);
                 shrink_messages_slack(&mut self.messages, 8);
-                self.index.get_mut().after_truncate(was_synced, at, &self.messages, self.structural_rev);
+                self.index.get_mut().after_truncate(was_synced, cut, &self.messages, self.structural_rev);
                 Some(0)
             }
             _ => None,

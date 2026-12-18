@@ -632,7 +632,9 @@ pub(super) fn spawn_workers(server: &Server, inbox_tx: &Sender<Incoming>, wake: 
                             res
                         }
                         Write::SendFromRevert { session, prompt } => server.send_from_revert(&session, &prompt).map(|_| ()),
-                        Write::Fork { session, before } => server.fork_session(&session, before.as_deref()).map(|session| forked = Some(session)),
+                        Write::Fork { session, before, after } => server.fork_session(&session, before.as_deref(), after.as_deref()).map(|session| forked = Some(session)),
+                        Write::QuestionRevise { session, body, settle } => server.revise_question(&session, body, settle).map(|session| forked = Some(session)),
+                        Write::Resume { session } => server.resume_session(&session),
                         Write::Tracked { .. } => Err("a tracked write can't track another".into()),
                         #[cfg(not(target_arch = "wasm32"))]
                         Write::Gated { .. } => Err("a gated write can't hold another".into()),

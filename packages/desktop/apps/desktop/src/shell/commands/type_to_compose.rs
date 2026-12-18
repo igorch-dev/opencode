@@ -332,6 +332,7 @@ impl App {
             && !self.kernel.slots.get(&crate::switcher::SWITCHER).is_open()
             && !self.kernel.slots.get(&crate::project_switcher::PROJECT_SWITCHER).is_open()
             && !self.kernel.slots.get(&crate::fork::FORK).is_open()
+            && !self.kernel.slots.get(&crate::question_revision::QUESTION_REVISION).is_open()
             && !self.kernel.slots.get(&crate::message_nav::JUMP).open()
             && menus.on.is_none()
             && menus.confirming().is_none()

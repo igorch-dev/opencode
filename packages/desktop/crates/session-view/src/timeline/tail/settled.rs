@@ -28,9 +28,14 @@ pub(super) fn footer<S: TimelineHost>(
     let mut items = row().key("reply-footer-items").h(COPY).gap(4.0).center_y().frame_motion(INSTANT);
     if let Some(i) = reply {
         let chip = sources.filter(|_| shown || leaving).map(|c| crate::sources_chip::chip(s, p, c));
-        let button = copy_button(s, p, &t.session, t.messages[i].id(), shown);
+        let msg_id = t.messages[i].id();
+        let button = copy_button(s, p, &t.session, msg_id, shown);
+        let extra_actions = shown.then(|| s.assistant_actions(p, &t.session, msg_id)).flatten();
         let margin = if chip.is_some() { 4.0 } else if label { 0.0 } else { COPY_AT.0 };
         let mut content = row().key("actions").h(COPY).gap(4.0).center_y().child(button.ml(margin));
+        if let Some(ea) = extra_actions {
+            content = content.child(if keep_copy { crate::style::hover_reveal(ea) } else { ea });
+        }
         if shown || leaving {
             let meta = reply_meta(s, t, i);
             if !meta.is_empty() { content = content.child(meta_row(p, meta)); }

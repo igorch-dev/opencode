@@ -39,16 +39,19 @@ pub const FORK_OVERLAY_ID: &str = "dialog.fork";
 /// with `msg_`, so this key never collides with one.
 pub const FULL_SESSION_KEY: &str = "full";
 
-fn target_key(target: &Target) -> &str {
+fn target_key(target: &Target) -> String {
     match target {
-        Target::Full => FULL_SESSION_KEY,
-        Target::Before(id) => id.as_str(),
+        Target::Full => FULL_SESSION_KEY.to_owned(),
+        Target::Before(id) => id.clone(),
+        Target::After(id) => format!("after:{id}"),
     }
 }
 
 fn target_from_key(key: &str) -> Target {
     if key == FULL_SESSION_KEY {
         Target::Full
+    } else if let Some(id) = key.strip_prefix("after:") {
+        Target::After(id.to_owned())
     } else {
         Target::Before(key.to_owned())
     }
@@ -236,34 +239,48 @@ pub fn can_fork_session(host: &dyn ForkHost) -> bool {
     is_root_session(host, id) && has_visible_user_message(host, id)
 }
 
-/// Forks `session` before user message `message_id`, opens the new session, and puts the
-/// message's prompt back into its composer (`useSessionFork`). One fork at a time: another
-/// press waits for it. False when none started.
+/// Forks `session` before message `message_id`. For user prompts, puts that prompt back into
+/// the new session's composer.
 pub fn fork_from(host: &mut dyn ForkHost, session: &str, message_id: &str, tx: &mut Tx) -> bool {
     fork_target(host, session, Target::Before(message_id.to_owned()), tx)
 }
 
-/// Forks `session` whole (`Target::Full`) or before one of its prompts (`Target::Before`),
-/// matching `createSessionForkController` (`packages/app/src/session/fork.ts`, `opencode#67731`).
+/// Forks `session` strictly after message `message_id` (`after: messageID`), keeping that message
+/// and everything up to it in the new session without restoring a prompt into the composer.
+pub fn fork_after(host: &mut dyn ForkHost, session: &str, message_id: &str, tx: &mut Tx) -> bool {
+    fork_target(host, session, Target::After(message_id.to_owned()), tx)
+}
+
+/// Forks `session` whole (`Target::Full`), before `message_id` (`Target::Before`), or through
+/// `message_id` (`Target::After`).
 pub fn fork_target(host: &mut dyn ForkHost, session: &str, target: Target, tx: &mut Tx) -> bool {
     if !is_root_session(host, session) {
         return false;
     }
     let boundary = match target {
         Target::Full => Boundary::Full,
+        Target::After(message_id) => {
+            let Some(t) = host.transcript(session) else {
+                return false;
+            };
+            if !t.messages.iter().any(|m| m.id() == message_id) {
+                return false;
+            }
+            Boundary::After { message: message_id }
+        }
         Target::Before(message_id) => {
-            let Some(body) = host.transcript(session).and_then(|t| {
-                t.messages.iter().find_map(|m| match m {
-                    Message::User { id, text } if *id == message_id => Some(text.as_cow().into_owned()),
+            let Some(found) = host.transcript(session).and_then(|t| {
+                t.messages.iter().find(|m| m.id() == message_id).map(|m| match m {
+                    Message::User { text, .. } => Some(text.as_cow().into_owned()),
                     _ => None,
                 })
             }) else {
                 return false;
             };
-            let draft = {
+            let draft = found.map(|body| {
                 let h: &dyn ForkHost = host;
                 draft_from_message_with(&message_id, &body, |sid| h.mention_title(sid), |val| h.resolve_skill_id(val).map(str::to_owned))
-            };
+            });
             Boundary::Before { message: message_id, draft }
         }
     };
@@ -282,18 +299,18 @@ fn step_fork(host: &mut dyn ForkHost, event: Event, tx: &mut Tx) -> bool {
     let changed = !effects.is_empty();
     for effect in effects {
         match effect {
-            Effect::Start { attempt, session, before } => {
+            Effect::Start { attempt, session, before, after } => {
                 if let ForkModal::Open { slow, .. } = &mut host.fork_mut().modal {
                     *slow = false;
                 }
                 // The fixture and the storybook fork at once, as a server would.
                 if host.is_simulated() {
-                    let forked = create_fixture_fork(host, &session, before.as_deref());
+                    let forked = create_fixture_fork(host, &session, before.as_deref(), after.as_deref());
                     step_fork(host, Event::Succeeded { attempt, forked }, tx);
                     continue;
                 }
                 let ticket = Ticket { kind: TicketKind::Fork, session: session.clone(), attempt: attempt.0 };
-                let write = Write::Fork { session, before };
+                let write = Write::Fork { session, before, after };
                 if !host.send_write(Write::Tracked { ticket, write: Box::new(write) }) {
                     let why = host.status_text().to_owned();
                     step_fork(host, Event::Failed { attempt, why }, tx);
@@ -315,7 +332,12 @@ fn step_fork(host: &mut dyn ForkHost, event: Event, tx: &mut Tx) -> bool {
     changed
 }
 
-fn create_fixture_fork(host: &mut dyn ForkHost, session: &str, before_message: Option<&str>) -> String {
+fn create_fixture_fork(
+    host: &mut dyn ForkHost,
+    session: &str,
+    before_message: Option<&str>,
+    after_message: Option<&str>,
+) -> String {
     let made = {
         let f = host.fork_mut();
         f.made += 1;
@@ -327,7 +349,16 @@ fn create_fixture_fork(host: &mut dyn ForkHost, session: &str, before_message: O
     let copied: Vec<Message> = host
         .transcript(session)
         .map(|t| {
-            let end = t.visible_len(before_message.or(revert));
+            let revert_end = t.visible_len(revert);
+            let end = if let Some(after) = after_message {
+                t.messages
+                    .iter()
+                    .position(|m| m.id() == after)
+                    .map_or(0, |pos| pos + 1)
+                    .min(revert_end)
+            } else {
+                t.visible_len(before_message).min(revert_end)
+            };
             t.messages[..end]
                 .iter()
                 .filter(|m| {
@@ -697,7 +728,7 @@ pub fn view<H: ForkHost + 'static>(s: &H, p: &Pal, cx: &Cx<H>) -> [El; 2] {
         let mut el = dlg::compact_results_col("fork-results");
         for item in &list_items {
             let is_active = active == Some(&item.id);
-            let is_pending = pending_key == Some(item.id.as_str());
+            let is_pending = pending_key.as_deref() == Some(item.id.as_str());
             let (sid, mid, hover_id) = (session.clone(), item.id.clone(), item.id.clone());
             let r = row_shell(p, item, is_active, is_pending, slow)
                 .on_hover_change(move |s: &mut H, inside, tx: &mut Tx| on_row_hover(s, &hover_id, inside, tx))
