@@ -38,6 +38,7 @@ import {
 } from "@opentui/core"
 import { Prompt, type PromptRef } from "../../component/prompt"
 import {
+  ClientError,
   mediaHashFromUri,
   type PromptAttachment,
   type SessionMessageInfo,
@@ -261,14 +262,32 @@ export function Session(props: {
 
   const canResume = createMemo(() => data.session.status(route.sessionID) !== "running" && !!session()?.revert?.messageID)
 
+  const isMissingResumeEndpoint = (error: unknown) =>
+    error instanceof ClientError &&
+    (error.reason === "UnsupportedContentType" ||
+      (error.reason === "UnexpectedStatus" && (error.cause as { status?: number } | undefined)?.status === 404))
+
   const resumeSession = async () => {
     if (data.session.status(route.sessionID) === "running") return false
-    const error = await client.api.session.resume({ sessionID: route.sessionID }).then(
+    const call = () => client.api.session.resume({ sessionID: route.sessionID })
+    let error = await call().then(
       () => undefined,
-      (error) => error,
+      (err) => err,
     )
+    if (isMissingResumeEndpoint(error) && client.restart) {
+      error = await (async () => {
+        await client.restart!()
+        await call()
+      })().then(
+        () => undefined,
+        (err) => err,
+      )
+    }
     if (error) {
-      toast.show({ message: errorMessage(error), variant: "error", duration: 5000 })
+      const message = isMissingResumeEndpoint(error)
+        ? "Connected server does not support /resume-here (missing Question History endpoint). Restart OpenCode."
+        : errorMessage(error)
+      toast.show({ message, variant: "error", duration: 5000 })
       return false
     }
     return true

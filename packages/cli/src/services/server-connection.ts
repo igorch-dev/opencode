@@ -4,6 +4,7 @@ import { OPENCODE_VERSION } from "../version"
 import { Effect, Option, Redacted } from "effect"
 import { Server, Standalone } from "../commands/commands"
 import { Env } from "../env"
+import { isForkVersion } from "./fork-update"
 import { ServiceConfig } from "./service-config"
 import { start } from "./standalone"
 import { errorMessage } from "../util/error"
@@ -65,14 +66,22 @@ export const resolve = Effect.fn("cli.server-connection.resolve")(function* (arg
   } satisfies Resolved
 })
 
-function managedService(options: EnsureOptions) {
-  const reconnectOptions = { ...options, version: undefined }
+/** Options used when reconnecting or restarting a managed background service. */
+export function reconnectOptions(options: EnsureOptions, currentVersion = OPENCODE_VERSION): EnsureOptions {
   return {
-    reconnect: () => Service.ensure(reconnectOptions),
+    ...options,
+    version: isForkVersion(currentVersion) ? (version) => isForkVersion(version) : undefined,
+  }
+}
+
+function managedService(options: EnsureOptions) {
+  const target = reconnectOptions(options)
+  return {
+    reconnect: () => Service.ensure(target),
     restart: () =>
       Effect.gen(function* () {
         yield* Service.stop({ file: options.file, pty: "handoff" })
-        yield* Service.ensure(reconnectOptions)
+        yield* Service.ensure(target)
       }),
   }
 }

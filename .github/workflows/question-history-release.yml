@@ -38,6 +38,14 @@ jobs:
         working-directory: packages/core
         run: bun test test/session-revert.test.ts test/tool-question.test.ts
 
+      - name: Test HTTP session history, resume, and revision APIs
+        working-directory: packages/server
+        run: bun test test/session-question-history.test.ts
+
+      - name: Test CLI fork updater, WSL runtime, and reconnect guard
+        working-directory: packages/cli
+        run: bun test test/updater-install.test.ts test/server-connection.test.ts
+
       - name: Test Fork and Revert in the terminal
         working-directory: packages/tui
         run: bun test test/session-history.test.tsx test/session-question-revision.test.tsx test/session-fork-pending.test.tsx test/cli/tui/form.test.tsx test/session-interrupt-undo.test.tsx

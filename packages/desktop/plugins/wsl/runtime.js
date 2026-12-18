@@ -143,11 +143,22 @@ function validVersion(version) {
     return version === "local" || (/^\d/.test(version) && /^[A-Za-z0-9.+-]+$/.test(version));
 }
 
+function isForkVersion(version) {
+    return /^\d+\.\d+\.\d+-question\.\d+$/.test(version);
+}
+
 // The managed CLI installer, which also puts it on the shell's PATH, then a check that what it
 // installed runs.
 runtime.installScript = function installScript(version) {
     if (!validVersion(version)) {
         return null;
+    }
+    if (isForkVersion(version)) {
+        return (
+            "set -eu\ncurl -fsSL https://raw.githubusercontent.com/igorch-dev/opencode/question-history/script/install-question-history.sh | bash -s -- --version " +
+            runtime.quote("v" + version) +
+            ' "$HOME/.opencode/bin/opencode"\n"$HOME/.opencode/bin/opencode" --version >/dev/null\n'
+        );
     }
     return (
         "set -eu\ncurl -fsSL https://raw.githubusercontent.com/anomalyco/opencode/v2/install | bash -s -- --version " +

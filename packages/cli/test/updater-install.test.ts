@@ -7,7 +7,9 @@ import { expect, spyOn, test } from "bun:test"
 import { Effect, FileSystem, Layer, PlatformError, Stream } from "effect"
 import { ChildProcessSpawner } from "effect/process"
 import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs"
+import { createRequire } from "node:module"
 import path from "node:path"
+import { installForkVersion, isForkVersion, latestForkVersion } from "../src/services/fork-update"
 import { Updater } from "../src/services/updater"
 import { testEffect } from "../../core/test/lib/effect"
 
@@ -764,3 +766,60 @@ if (typeof OPENCODE_CLI_NAME === "string" && OPENCODE_CLI_NAME === "opencode2-no
     }),
   )
 }
+
+test("fork updater validates Question History versions and routes GitHub lookups to igorch-dev/opencode", async () => {
+  expect(isForkVersion("2.6.3-question.20")).toBe(true)
+  expect(isForkVersion("2.6.3")).toBe(false)
+  expect(isForkVersion("2.6.3-beta.1")).toBe(false)
+  expect(isForkVersion("local")).toBe(false)
+
+  await expect(installForkVersion("/tmp/opencode-unused", "2.6.3")).rejects.toThrow(
+    "Expected a Question History release version",
+  )
+
+  const originalFetch = globalThis.fetch
+  const requestedUrls: string[] = []
+  try {
+    globalThis.fetch = Object.assign(
+      async (input: string | URL | Request) => {
+        const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url
+        requestedUrls.push(url)
+        return new Response(JSON.stringify({ tag_name: "v2.6.3-question.21", assets: [] }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        })
+      },
+      { preconnect: originalFetch.preconnect },
+    )
+
+    expect(await latestForkVersion()).toBe("2.6.3-question.21")
+    expect(requestedUrls).toEqual(["https://api.github.com/repos/igorch-dev/opencode/releases/latest"])
+
+    globalThis.fetch = Object.assign(
+      async () =>
+        new Response(JSON.stringify({ tag_name: "v2.6.3", assets: [] }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        }),
+      { preconnect: originalFetch.preconnect },
+    )
+
+    await expect(latestForkVersion()).rejects.toThrow("Unexpected fork release tag")
+  } finally {
+    globalThis.fetch = originalFetch
+  }
+})
+
+test("Desktop WSL runtime installScript routes Question History builds to igorch-dev/opencode", () => {
+  const req = createRequire(import.meta.url)
+  const runtime = req("../../desktop/plugins/wsl/runtime.js") as {
+    installScript: (version: string) => string | null
+  }
+  const forkScript = runtime.installScript("2.6.3-question.21")
+  expect(forkScript).toContain("https://raw.githubusercontent.com/igorch-dev/opencode/question-history/script/install-question-history.sh")
+  expect(forkScript).toContain("'v2.6.3-question.21'")
+  expect(forkScript).not.toContain("anomalyco/opencode")
+
+  const upstreamScript = runtime.installScript("2.6.3")
+  expect(upstreamScript).toContain("https://raw.githubusercontent.com/anomalyco/opencode/v2/install")
+})

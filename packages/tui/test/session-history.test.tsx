@@ -140,7 +140,7 @@ test("reverting an assistant message shows step count, resume hint, and resumes 
       if (url.pathname === `/api/session/${session.id}/resume`) {
         resumes.push(session.id)
         activeSession = { ...session }
-        return json({ data: true })
+        return new Response(null, { status: 204 })
       }
       if (/^\/api\/session\/[^/]+\/(message|inbox|permission)$/.test(url.pathname))
         return json({ data: url.pathname.endsWith("/message") ? makeMessages() : [], cursor: {} })
@@ -274,4 +274,77 @@ test("/fork on assistant message forks keeping that response (after)", async () 
 
   await setup.waitForFrame(() => forks.length === 1)
   expect(forks[0]).toEqual({ after: "msg_a1" })
+})
+
+test("/resume-here works with 204 No Content and recovers or reports clearly on missing /resume endpoint (404 non-JSON)", async () => {
+  const revertedSession = { ...session, revert: { messageID: "msg_a2", files: [] as unknown[] } }
+  let activeSession: typeof session & { revert?: { messageID: string; files: unknown[] } } = { ...revertedSession }
+  let serverHasResumeRoute = false
+  let restarted = 0
+  let resumed = 0
+
+  await using setup = await createAppFixture({
+    width: 112,
+    height: 36,
+    config: { animations: false, tabs: { enabled: false } },
+    args: { sessionID: session.id },
+    service: {
+      reconnect: async () => ({ url: "http://127.0.0.1:0" }),
+      restart: async () => {
+        restarted += 1
+        serverHasResumeRoute = true
+      },
+    },
+    fetch: async (url) => {
+      if (url.pathname === "/api/session") return json({ data: [activeSession], cursor: {} })
+      if (url.pathname === `/api/session/${session.id}`) return json({ data: activeSession })
+      if (url.pathname === `/api/session/${session.id}/resume`) {
+        if (!serverHasResumeRoute) return new Response(null, { status: 404 })
+        resumed += 1
+        activeSession = { ...session }
+        return new Response(null, { status: 204 })
+      }
+      if (/^\/api\/session\/[^/]+\/(message|inbox|permission)$/.test(url.pathname))
+        return json({ data: url.pathname.endsWith("/message") ? makeMessages() : [], cursor: {} })
+      return undefined
+    },
+  })
+
+  await setup.ready
+  await setup.waitForFrame((f) => f.includes("Enter or /resume-here to continue"))
+
+  await setup.mockInput.typeText("/resume-here")
+  setup.mockInput.pressEnter()
+
+  await setup.waitForFrame(() => restarted === 1 && resumed === 1)
+  expect(restarted).toBe(1)
+  expect(resumed).toBe(1)
+})
+
+test("/resume-here shows a clear error toast instead of UnsupportedContentType when unrecoverable", async () => {
+  const revertedSession = { ...session, revert: { messageID: "msg_a2", files: [] } }
+
+  await using setup = await createAppFixture({
+    width: 112,
+    height: 36,
+    config: { animations: false, tabs: { enabled: false } },
+    args: { sessionID: session.id },
+    fetch: async (url) => {
+      if (url.pathname === "/api/session") return json({ data: [revertedSession], cursor: {} })
+      if (url.pathname === `/api/session/${session.id}`) return json({ data: revertedSession })
+      if (url.pathname === `/api/session/${session.id}/resume`) return new Response(null, { status: 404 })
+      if (/^\/api\/session\/[^/]+\/(message|inbox|permission)$/.test(url.pathname))
+        return json({ data: url.pathname.endsWith("/message") ? makeMessages() : [], cursor: {} })
+      return undefined
+    },
+  })
+
+  await setup.ready
+  await setup.waitForFrame((f) => f.includes("Enter or /resume-here to continue"))
+
+  await setup.mockInput.typeText("/resume-here")
+  setup.mockInput.pressEnter()
+
+  await setup.waitForFrame((f) => f.includes("does not support /resume-here"))
+  expect(setup.captureCharFrame()).not.toContain("UnsupportedContentType")
 })

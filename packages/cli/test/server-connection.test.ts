@@ -9,8 +9,10 @@ import os from "node:os"
 import path from "node:path"
 import { Commands, PrintLogs, Server, Standalone } from "../src/commands/commands"
 import { Spec } from "../src/framework/spec"
-import { ServerConnection } from "../src/services/server-connection"
+import { isForkVersion } from "../src/services/fork-update"
+import { reconnectOptions, ServerConnection } from "../src/services/server-connection"
 import { ServiceConfig } from "../src/services/service-config"
+import { decide } from "../../client/src/service-probe"
 import { isolatedEnv } from "./fixture/environment"
 
 test("resolution groups Effect-native lifecycle operations only for the managed service", async () => {
@@ -240,4 +242,49 @@ test("local config commands do not start or require a server", async () => {
   } finally {
     await fs.rm(root, { recursive: true, force: true })
   }
+})
+
+test("fork reconnectOptions reject non-fork background servers while allowing fork upgrades", () => {
+  const baseOptions = {
+    file: "/tmp/service.json",
+    version: "2.6.3-question.20",
+    command: ["opencode", "serve", "--service"],
+  }
+  const nonFork = reconnectOptions(baseOptions, "local")
+  expect(nonFork.version).toBeUndefined()
+
+  const fork = reconnectOptions(baseOptions, "2.6.3-question.20")
+  expect(typeof fork.version).toBe("function")
+  if (typeof fork.version !== "function") throw new Error("Expected predicate")
+  expect(fork.version("2.6.3-question.20")).toBe(true)
+  expect(fork.version("2.6.3-question.21")).toBe(true)
+  expect(fork.version("2.6.3")).toBe(false)
+  expect(fork.version("local")).toBe(false)
+
+  // Official server on service.json must be replaced instead of reused by fork TUI on reconnect.
+  const decisionOfficial = decide(
+    {
+      info: { url: "http://127.0.0.1:4096", pid: 100, version: "2.6.3" },
+      endpoint: { url: "http://127.0.0.1:4096" },
+      version: "2.6.3",
+      state: "ready",
+      compatible: true,
+    },
+    fork,
+  )
+  expect(decisionOfficial).toEqual({ _tag: "replace", pty: "handoff" })
+
+  const decisionForkUpgrade = decide(
+    {
+      info: { url: "http://127.0.0.1:4096", pid: 101, version: "2.6.3-question.21" },
+      endpoint: { url: "http://127.0.0.1:4096" },
+      version: "2.6.3-question.21",
+      state: "ready",
+      compatible: true,
+    },
+    fork,
+  )
+  expect(decisionForkUpgrade).toEqual({ _tag: "reuse" })
+  expect(isForkVersion("2.6.3-question.20")).toBe(true)
+  expect(isForkVersion("2.6.3")).toBe(false)
 })

@@ -9,7 +9,12 @@ import { OPENCODE_VERSION } from "../version"
 
 const repo = "igorch-dev/opencode"
 const pattern = /^\d+\.\d+\.\d+-question\.\d+$/
-export const forkUpdates = pattern.test(OPENCODE_VERSION)
+
+export function isForkVersion(version: string) {
+  return pattern.test(version)
+}
+
+export const forkUpdates = isForkVersion(OPENCODE_VERSION)
 const execute = promisify(execFile)
 
 async function release(version?: string) {
