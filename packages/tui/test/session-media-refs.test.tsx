@@ -190,6 +190,7 @@ async function messageAction(app: App, action: string) {
   await app.mockInput.typeText("/timeline")
   app.mockInput.pressEnter()
   await app.waitForFrame((frame) => frame.includes("Jump to message") || frame.includes("Timeline"))
+  await app.mockInput.typeText("What is in")
   app.mockInput.pressEnter()
   await app.waitForFrame((frame) => frame.includes(action))
   await app.mockInput.typeText(action)

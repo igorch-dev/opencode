@@ -25,6 +25,14 @@ pub enum Target {
     After(String),
 }
 
+/// Borrowed view of [`Target`] for inspecting a pending fork without cloning the message ID.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TargetRef<'a> {
+    Full,
+    Before(&'a str),
+    After(&'a str),
+}
+
 /// A fork's target with what its composer gets back: nothing for the whole history or `After`,
 /// the restored prompt when forked strictly before a user prompt (`SessionForkBoundary`).
 #[derive(Clone, Debug, PartialEq)]
@@ -40,6 +48,14 @@ impl<D> Boundary<D> {
             Boundary::Full => Target::Full,
             Boundary::Before { message, .. } => Target::Before(message.clone()),
             Boundary::After { message } => Target::After(message.clone()),
+        }
+    }
+
+    pub fn target_ref(&self) -> TargetRef<'_> {
+        match self {
+            Boundary::Full => TargetRef::Full,
+            Boundary::Before { message, .. } => TargetRef::Before(message.as_str()),
+            Boundary::After { message } => TargetRef::After(message.as_str()),
         }
     }
 
@@ -103,6 +119,19 @@ impl<D> Fork<D> {
             State::Forking { boundary, .. } => Some(boundary.target()),
             State::Idle => None,
         }
+    }
+
+    /// Borrowed view of the target being forked from, without cloning the message ID.
+    pub fn pending_ref(&self) -> Option<TargetRef<'_>> {
+        match &self.state {
+            State::Forking { boundary, .. } => Some(boundary.target_ref()),
+            State::Idle => None,
+        }
+    }
+
+    /// Whether a fork is currently in flight, without cloning its target.
+    pub fn is_pending(&self) -> bool {
+        matches!(self.state, State::Forking { .. })
     }
 }
 

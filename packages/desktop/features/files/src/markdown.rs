@@ -585,8 +585,8 @@ pub fn rendered<H: FilesHost + 'static>(
             if eager.math && let Some(m) = s.math_client() {
                 m.hold();
             }
-            let memo_key = format!("md-body-{sid}-{path}");
-            let math_ver = eager.math.then(|| math_key_version_tracked(&memo_key));
+            let memo_key = &eager.memo_key;
+            let math_ver = eager.math.then(|| math_key_version_tracked(memo_key));
             let find = view.filter(|_| doc.find_open());
             let active = find.map(|v| v.active);
             let find_ver = find.map(|v| (v.applied.clone(), v.matches.len(), v.active));
@@ -596,8 +596,9 @@ pub fn rendered<H: FilesHost + 'static>(
                 .as_ref()
                 .map(|p| (p.version(), p.viewing_for(sid, path).map(str::to_owned)));
             let diagram_shown = shown_diagram(s, doc.text());
+            let a11y_active = opencode_ui::style::a11y_active();
             let body = memo(
-                memo_key.clone(),
+                memo_key,
                 (
                     doc.keys_rev,
                     doc.rev,
@@ -610,7 +611,7 @@ pub fn rendered<H: FilesHost + 'static>(
                     paths.map(|c| c.rev),
                     shown,
                     pictures_ver,
-                    (diagram_shown, math_ver),
+                    (diagram_shown, math_ver, a11y_active),
                 ),
                 || {
                     let split = crate::frontmatter::split(doc.text());
@@ -656,11 +657,16 @@ pub fn rendered<H: FilesHost + 'static>(
                         )
                     };
                     let text = if eager.math {
-                        rune_kit::math::collect(&memo_key, build)
+                        rune_kit::math::collect(memo_key, build)
                     } else {
                         build()
                     }
                     .key(flat_scope_key(sid, path));
+                    let text = if a11y_active {
+                        text.selection_group(true).caret_browsing(true).tab_index(-1).no_focus_ring()
+                    } else {
+                        text
+                    };
                     // Always wrap `text` so `memo`'s root key never overwrites `flat_scope_key`.
                     match eager.properties.as_deref() {
                         Some(list) => col()

@@ -1398,6 +1398,7 @@ export function make(options: ClientOptions) {
               body: {
                 model: input["model"],
                 audio: input["audio"],
+                images: input["images"],
                 language: input["language"],
                 prompt: input["prompt"],
                 timestamps: input["timestamps"],
@@ -2154,6 +2155,7 @@ export function make(options: ClientOptions) {
             {
               method: "POST",
               path: `/api/experimental/job/${encodeURIComponent(input.id)}/cancel`,
+              query: { quiet: input["quiet"] },
               successStatus: 204,
               declaredStatuses: [400, 401],
               empty: true,

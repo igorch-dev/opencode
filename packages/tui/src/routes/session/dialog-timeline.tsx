@@ -9,7 +9,7 @@ import { historyEntries } from "./history-entries"
 
 export function DialogTimeline(props: {
   sessionID: string
-  onQuestion: (messageID: string, callID: string, mode?: "fork" | "revert") => void
+  onQuestion?: (messageID: string, callID: string, mode?: "fork" | "revert") => void
   onMove: (messageID: string) => void
   beforePublish?: () => void
 }) {
@@ -51,7 +51,7 @@ export function DialogTimeline(props: {
           description: entry.description,
           value: entry.value,
           footer: entry.footer,
-          onSelect: () => props.onQuestion(entry.messageID, entry.callID),
+          onSelect: () => props.onQuestion?.(entry.messageID, entry.callID),
         }
       }
       return {
