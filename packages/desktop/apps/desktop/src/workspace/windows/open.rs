@@ -505,12 +505,7 @@ pub fn open_settings_window(s: &App, page: crate::settings::pages::Page, server:
     if !s.persists() || s.window.id.is_empty() {
         return false;
     }
-    let existing = super::OPEN.with(|o| {
-        o.borrow()
-            .iter()
-            .find(|w| w.id == super::SETTINGS_WINDOW_ID && w.life.is_settings())
-            .map(|w| (w.handle.clone(), w.app.clone()))
-    });
+    let existing = super::settings_window();
     if let Some((handle, app)) = existing {
         app.update(move |win, tx| {
             win.navigate_settings_window(page, server, tx);
@@ -599,7 +594,8 @@ fn window_with_boot(mut w: Window, frame: Option<Frame>, boot: BootHandoff) -> W
     #[cfg(target_os = "macos")]
     let app = app.titlebar(if is_settings { crate::view::settings_mac_titlebar() } else { crate::view::saved_mac_titlebar() });
     let handle = app.handle();
-    let ready = handle.clone();
+    // `on_ready` fires on every native window creation (including reopen after `release_gpu_when_closed`).
+    let mut ready_handle = Some(handle.clone());
     let mut motion_log = crate::motion_log::Log::default();
     let display_hz = std::rc::Rc::new(std::cell::Cell::new(None::<f64>));
     let display_hz_enc = display_hz.clone();
@@ -612,6 +608,7 @@ fn window_with_boot(mut w: Window, frame: Option<Frame>, boot: BootHandoff) -> W
     };
     let app = app
         .on_ready(move |_| {
+            let Some(ready) = ready_handle.take() else { return };
             // Stream batches wake the window for a quiet poll, which draws only what they change.
             let wake = crate::launch::inbox_waker(ready.clone());
             // The web has no browser engine: nothing for its messages to wake.
@@ -660,6 +657,7 @@ fn window_with_boot(mut w: Window, frame: Option<Frame>, boot: BootHandoff) -> W
             motion_log.frame(rt);
             crate::shell::perf::on_frame_drawn(rt);
             crate::diag_capture::on_frame_drawn(rt);
+            crate::view::pose::on_frame_drawn(&rt.state);
             crate::view::tab_preview::on_frame_drawn(&rt.state);
         })
         // Back on screen via the Dock, system tray, or another activation.

@@ -11,6 +11,7 @@ use std::ops::Range;
 use std::rc::Rc;
 
 use opencode_ui::video_overlay::{self, speed, Effect, Event as OverlayEvent, Overlay};
+use opencode_ui::virtual_key::format_index_key;
 use rune_markdown::{Event, Tag};
 use rune::{Direction, El, Player, PlayerState, Tx, col, el, icon, text};
 
@@ -147,69 +148,23 @@ impl Clips {
             return self.render_clip::<S>(p, index, path, name, clip).size(size.0, size.1);
         }
         let loading = self.slots.is_loading(&key, path);
-        let play = opencode_i18n::t!("rune.video.playInline");
-        let shown_path = middle_truncate(display_path, 48);
         let click_path = path.to_owned();
         let click_folder = folder_hint.map(str::to_owned);
-        let badge = if loading {
-            rune_kit::Loader::new().size(16.0).color(p.text).build(&crate::palette::kit(p))
-        } else {
-            icon(&PLAY_ICON, 16.0).color(p.text)
-        };
-        col()
-            .key(format!("gallery-clip-play-{index}"))
-            .size(size.0, size.1)
-            .center()
-            .gap(6.0)
-            .px(12.0)
-            .fill(p.layer2)
-            .hover(p.hover)
-            .press(p.pressed)
-            .hover_motion(crate::style::INSTANT, crate::style::INSTANT)
-            .border(1.0, p.border_muted)
-            .role("button")
-            .focusable(true)
-            .label(format!("{play}: {display_path}"))
-            .help(display_path.to_owned())
-            .child(
-                el().size(36.0, 36.0)
-                    .radius(18.0)
-                    .fill(p.layer3)
-                    .center()
-                    .child(badge),
-            )
-            .child(
-                text(name.to_owned())
-                    .font(crate::style::UI)
-                    .color(p.text)
-                    .max_w((size.0 - 24.0).max(40.0))
-                    .truncate_fade(),
-            )
-            .child(
-                text(shown_path)
-                    .font(crate::style::UI_SMALL)
-                    .color(p.muted)
-                    .dir(Direction::Ltr)
-                    .max_w((size.0 - 24.0).max(40.0))
-                    .truncate_fade(),
-            )
-            .on_press(move |s: &mut S, tx: &mut Tx| {
-                let Some(token) = s.media_store_mut().videos.slots.begin_loading(key.clone(), click_path.clone()) else {
-                    tx.live_only();
-                    return;
-                };
-                match s.load_reply_media(ClipKind::Video, &key, token, &click_path, click_folder.as_deref(), lookup, tx) {
-                    ReplyMediaLoad::Ready(verified) => {
-                        s.media_store_mut().videos.slots.finish_loading(&key, token, click_path.clone(), Some(verified));
-                        tx.instant();
-                    }
-                    ReplyMediaLoad::Pending => tx.instant(),
-                    ReplyMediaLoad::Failed => {
-                        s.media_store_mut().videos.slots.finish_loading(&key, token, click_path.clone(), None);
-                        tx.instant();
-                    }
-                }
-            })
+        gallery_play_tile(p, index, display_path, name, loading, size).on_press(move |s: &mut S, tx: &mut Tx| {
+            let Some(token) = s.media_store_mut().videos.slots.begin_loading(key.clone(), click_path.clone()) else {
+                tx.live_only();
+                return;
+            };
+            let source = match s.load_reply_media(ClipKind::Video, &key, token, &click_path, click_folder.as_deref(), lookup, tx) {
+                ReplyMediaLoad::Ready(verified) => Some(Some(verified)),
+                ReplyMediaLoad::Pending => None,
+                ReplyMediaLoad::Failed => Some(None),
+            };
+            if let Some(source) = source {
+                s.media_store_mut().videos.slots.finish_loading(&key, token, click_path.clone(), source);
+            }
+            tx.instant();
+        })
     }
 
     pub(crate) fn has_active_work(&self) -> bool {
@@ -247,7 +202,8 @@ impl Clips {
                 ClipFace::of(&clip.player) == ClipFace::Failed
             });
         }
-        transport::stage::<S>(p, clip, name).key(format!("clip-{at}"))
+        let mut key_buf = [0u8; 32];
+        transport::stage::<S>(p, clip, name).key(format_index_key(b"clip-", at, &mut key_buf))
     }
 
     fn view<S: TimelineHost>(&self, s: &S, p: &Pal, session: &str, row_key: &str, embed: &Embed) -> El {
@@ -292,6 +248,48 @@ impl Clips {
     }
 }
 
+#[inline(never)]
+fn gallery_play_tile(p: &Pal, index: usize, display_path: &str, name: &str, loading: bool, size: (f32, f32)) -> El {
+    let play = opencode_i18n::t!("rune.video.playInline");
+    let shown_path = middle_truncate(display_path, 48);
+    let badge = if loading {
+        rune_kit::Loader::new().size(16.0).color(p.text).build(&crate::palette::kit(p))
+    } else {
+        icon(&PLAY_ICON, 16.0).color(p.text)
+    };
+    let mut key_buf = [0u8; 32];
+    col()
+        .key(format_index_key(b"gallery-clip-play-", index, &mut key_buf))
+        .size(size.0, size.1)
+        .center()
+        .gap(6.0)
+        .px(12.0)
+        .fill(p.layer2)
+        .hover(p.hover)
+        .press(p.pressed)
+        .border(1.0, p.border_muted)
+        .role("button")
+        .focusable(true)
+        .label(format!("{play}: {display_path}"))
+        .help(display_path.to_owned())
+        .child(el().size(36.0, 36.0).radius(18.0).fill(p.layer3).center().child(badge))
+        .child(
+            text(name.to_owned())
+                .font(crate::style::UI)
+                .color(p.text)
+                .max_w((size.0 - 24.0).max(40.0))
+                .truncate_fade(),
+        )
+        .child(
+            text(shown_path)
+                .font(crate::style::UI_SMALL)
+                .color(p.muted)
+                .dir(Direction::Ltr)
+                .max_w((size.0 - 24.0).max(40.0))
+                .truncate_fade(),
+        )
+}
+
 pub(crate) fn reply<S: TimelineHost>(s: &S, p: &Pal, session: &str, row_key: &str, src: &str, streaming: bool, render: impl Fn(Range<usize>, &str) -> El) -> Option<El> {
     // During streaming the final paragraph may still acquire more prose.
     if streaming || !src.contains('[') || !opencode_kit::path::mentions_video(src) { return None; }
@@ -334,14 +332,17 @@ pub(crate) fn reply<S: TimelineHost>(s: &S, p: &Pal, session: &str, row_key: &st
     // are present, appending reference definitions invisibly to each Markdown slice.
     let mut out = col().w_full().gap(8.0);
     let mut from = 0;
+    let mut key_buf = [0u8; 32];
     for embed in clips {
         let end = embed.end;
-        out.push_child(render(from..end, &ref_defs).key(format!("md-{from}")));
+        let key = format_index_key(b"md-", from, &mut key_buf);
+        out.push_child(render(from..end, &ref_defs).key(key));
         out.push_child(s.media_store().videos.view(s, p, session, row_key, &embed));
         from = end;
     }
     if has_visible_markdown(&src[from..], &ref_defs) {
-        out.push_child(render(from..src.len(), &ref_defs).key(format!("md-{from}")));
+        let key = format_index_key(b"md-", from, &mut key_buf);
+        out.push_child(render(from..src.len(), &ref_defs).key(key));
     }
     Some(out)
 }

@@ -69,7 +69,7 @@ impl QuestionRevisionHost for App {
                 .restore_composer();
         self.close_jump_dialog(false);
         self.close_fork_dialog(false);
-        session_view::pickers::PickerHost::close_picker(self, false);
+        crate::pickers::PickerHost::close_picker(self, false);
         self.close_switcher(false);
         self.close_project_switcher(false);
         self.close_message_menu();

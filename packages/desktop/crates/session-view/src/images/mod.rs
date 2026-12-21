@@ -21,6 +21,7 @@ use rune::{Color, El, Image, ImageCache, SurfaceFit, TextStyle, Waker, col, el, 
 use rustc_hash::FxHashMap;
 
 use opencode_kit::model::{Attachment, Transcript};
+use opencode_ui::virtual_key::with_prefixed_key;
 
 use crate::TimelineHost;
 use crate::focus::FocusExt;
@@ -161,6 +162,12 @@ pub fn decodable(mime: &str) -> bool {
 }
 
 impl MediaStore {
+    /// Monotonic UI-thread identifier unique to this `(window, server)` store instance.
+    #[inline]
+    pub(crate) fn id(&self) -> u64 {
+        self.slot.id
+    }
+
     /// Shared `rune::ImageCache` for this store and the server's page workers so identical
     /// attachment bytes decode once across prefetch and timeline (`MdStore` keeps its own cache
     /// with a version-bumping waker for markdown rows).
@@ -564,7 +571,44 @@ pub(crate) fn unavailable_chip(p: &Pal, key: String, f: &Attachment) -> El {
 /// is its place in it ([`gallery_id`]), which a refreshed page keeps.
 ///
 /// `message`: the message the images belong to, whose items follow theirs in a right-click menu.
+#[inline]
 pub fn gallery<S: TimelineHost>(s: &S, p: &Pal, key: &str, files: &[Attachment], end: bool, inset: f32, message: Option<&str>) -> Option<El> {
+    gallery_inner(s, p, key, files, end, inset, message)
+}
+
+mod gallery_ops {
+    use opencode_kit::model::Attachment;
+    use rune::{El, Image};
+
+    use super::{MediaStore, Strip, opens};
+    use crate::TimelineHost;
+
+    pub(super) trait GalleryOps: 'static {
+        fn media_store(&self) -> &MediaStore;
+        fn width(&self) -> f32;
+        fn open(&self, thumb: El, held: El, strip: Strip, img: Image, message: Option<&str>) -> El;
+        fn retry(&self, tile: El, retry: Attachment) -> El;
+    }
+
+    const _: Option<&dyn GalleryOps> = None;
+
+    impl<S: TimelineHost> GalleryOps for S {
+        fn media_store(&self) -> &MediaStore { <S as TimelineHost>::media_store(self) }
+        fn width(&self) -> f32 { crate::genui::width(self) }
+        fn open(&self, thumb: El, held: El, strip: Strip, img: Image, message: Option<&str>) -> El {
+            opens(self, thumb, held, strip, img, message)
+        }
+        fn retry(&self, tile: El, retry: Attachment) -> El {
+            tile.on_press(move |s: &mut S, tx: &mut rune::Tx| {
+                tx.instant();
+                s.media_store().retry(&retry);
+            })
+        }
+    }
+}
+
+#[inline(never)]
+fn gallery_inner(s: &dyn gallery_ops::GalleryOps, p: &Pal, key: &str, files: &[Attachment], end: bool, inset: f32, message: Option<&str>) -> Option<El> {
     let images: Vec<&Attachment> = files.iter().filter(|f| shows(std::slice::from_ref(f))).collect();
     if images.is_empty() {
         return None;
@@ -593,7 +637,7 @@ pub fn gallery<S: TimelineHost>(s: &S, p: &Pal, key: &str, files: &[Attachment],
         .collect();
     #[cfg(not(target_arch = "wasm32"))]
     let sizes: Vec<_> = shown.iter().map(|(_, f)| store.gallery_size(f)).collect();
-    let bento_w = if sizes.len() > 1 { crate::genui::width(s) - inset } else { 0.0 };
+    let bento_w = if sizes.len() > 1 { s.width() - inset } else { 0.0 };
     let ((bw, bh), tiles) = bento::tiles(&sizes, bento_w);
     #[cfg(not(target_arch = "wasm32"))]
     let states = tiles.iter().zip(&sizes).zip(&shown).map(|((tile, size), (_, f))| {
@@ -619,27 +663,19 @@ pub fn gallery<S: TimelineHost>(s: &S, p: &Pal, key: &str, files: &[Attachment],
         let tile = el().key(k.clone()).label(f.name.clone()).size(w, h).radius(bento::RADIUS).fill(p.layer2);
         block = block.child(match st {
             TileState::Ready(img) => {
-                let held = el().key(format!("{k}-held")).size(w, h).absolute(x, y);
+                let held = with_prefixed_key(&k, "-held", |hk| el().key(hk)).size(w, h).absolute(x, y);
                 // The tile crops to its slot rather than letterboxing inside it.
                 let thumb = bordered(tile.pixels_fit(img.pixels(), SurfaceFit::Fill).absolute(x, y), true);
                 // `opens` sets `Cursor::ZoomIn` (`message-part.css:772,799`).
-                opens(s, thumb, held, Strip::new(key, strip.clone(), i), img, message)
+                s.open(thumb, held, Strip::new(key, strip.clone(), i), img, message)
             }
             TileState::Loading => bordered(tile.absolute(x, y), false),
             TileState::Failed | TileState::Unavailable => {
                 let err_label = failed_tile_label();
                 let failed = tile.center().absolute(x, y).child(failed_tile_icon(p));
                 if f.media.is_some() {
-                    let retry = f.clone();
                     // `[data-slot="tool-result-image"][data-retry] { cursor: pointer }` (`message-part.css:821`).
-                    bordered(failed, true)
-                        .role("button")
-                        .label(err_label)
-                        .cursor(rune::Cursor::Pointer)
-                        .on_press(move |s: &mut S, tx: &mut rune::Tx| {
-                            tx.instant();
-                            s.media_store().retry(&retry);
-                        })
+                    s.retry(bordered(failed, true).role("button").label(err_label).cursor(rune::Cursor::Pointer), f.clone())
                 } else {
                     bordered(failed, false).role("img").label(err_label)
                 }
@@ -649,7 +685,7 @@ pub fn gallery<S: TimelineHost>(s: &S, p: &Pal, key: &str, files: &[Attachment],
     let mut out = col().w_full().pb(8.0).gap(8.0);
     if bh > 0.0 { out = out.child(if end { row().w_full().justify_end().child(block) } else { block }); }
     if !chips.is_empty() {
-        let r = row().key(format!("{key}-chips")).w_full().gap(8.0).flex_wrap().children(chips);
+        let r = with_prefixed_key(key, "-chips", |k| row().key(k)).w_full().gap(8.0).flex_wrap().children(chips);
         out = out.child(if end { r.justify_end() } else { r });
     }
     Some(out)

@@ -10,11 +10,11 @@ use opencode_ui::popup::PopupHost;
 use rune::{Color, El, TextStyle, Tx, col, el, icon, row, text};
 use rune_theme_opencode::icons as ic;
 use opencode_ui::palette::Pal;
-use opencode_ui::style::INSTANT;
 use opencode_ui::tab::TabExt;
+use opencode_ui::virtual_key::with_sanitized_key;
 
 use crate::data::{file_tab_key, file_tab_path};
-use crate::{FilesHost, SessionFiles, ops, view, viewer};
+use crate::{FilesHost, ops, view, viewer};
 
 /// What a session's Files view shows: the tree (All files), or its selected file.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -74,8 +74,7 @@ pub fn view<H: FilesHost + PopupHost + 'static>(
     width: f32,
     notes: Option<Rc<dyn LineNotes<H>>>,
 ) -> El {
-    let empty = SessionFiles::default();
-    let ws = s.files().sessions.get(sid).unwrap_or(&empty);
+    let ws = s.files().session_or_empty(sid);
     let (opened, active) = s.session_open_file_tabs(sid);
     let selected = active
         .and_then(|act| opened.iter().find(|id| *id == &act).cloned())
@@ -100,6 +99,7 @@ pub fn view<H: FilesHost + PopupHost + 'static>(
         .child(col().key("narrow-files-body").w_full().grow(1.0).min_h(0.0).child(body))
 }
 
+
 /// `session-mobile-files-header`: All files (`Button` small ghost, `mx-2`), then the open files
 /// as line tabs, under the strip's 1 px `border-base` rule.
 fn header<H: FilesHost + 'static>(p: &Pal, sid: &str, opened: &[String], selected: Option<&str>) -> El {
@@ -115,7 +115,6 @@ fn header<H: FilesHost + 'static>(p: &Pal, sid: &str, opened: &[String], selecte
             .center_y()
             .radius(4.0)
             .hover(p.hover)
-            .hover_motion(INSTANT, INSTANT)
             .on_press(move |s: &mut H, tx: &mut Tx| on_all_files_press(s, &sid, tx))
             .child(text(t!("plugin.file.tree.all")).font(BUTTON).color(p.text))
     };
@@ -129,8 +128,7 @@ fn header<H: FilesHost + 'static>(p: &Pal, sid: &str, opened: &[String], selecte
             let (pick, close, mid, sid) = (id.clone(), id.clone(), id.clone(), sid.to_owned());
             let (sid2, sid3) = (sid.clone(), sid.clone());
             strip.child(
-                row()
-                    .key(format!("narrow-files-tab-{}", id.replace(['/', '\\', ':'], "_")))
+                with_sanitized_key("narrow-files-tab-", id, |k| row().key(k))
                     .role("tab")
                     .label(name.clone())
                     .focus_selected(on)

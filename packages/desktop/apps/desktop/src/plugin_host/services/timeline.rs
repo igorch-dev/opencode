@@ -344,8 +344,8 @@ pub fn active_anchor_stamp(app: &App) -> u64 {
         (1u8, prompt).hash(&mut h);
         return h.finish();
     }
-    if let Some((row_key, _)) = app.timeline_fx.ends.recall.place(sid) {
-        (2u8, &row_key).hash(&mut h);
+    app.timeline_fx.ends.recall.with_place_key(sid, |row_key| {
+        (2u8, row_key).hash(&mut h);
         // Non-user row keys resolve via projected transcript rows in `active_message`; capture
         // this session's structural summary version (invariant across open-step text/reasoning
         // streaming deltas and other sessions' edits), revert, and queued steers for pending-footer.
@@ -360,7 +360,7 @@ pub fn active_anchor_stamp(app: &App) -> u64 {
                 (rune::Tracked::id(&app.inboxes), rune::Tracked::version(&app.inboxes)).hash(&mut h);
             }
         }
-    }
+    });
     h.finish()
 }
 
@@ -498,6 +498,25 @@ fn apply_effect(effect: Option<TimelineNavEffect>, tx: &mut Tx) {
 }
 
 fn step_nav(app: &mut App, event: TimelineNavEvent) -> Option<TimelineNavEffect> {
+    let mutates = match (&event, &app.kernel.slots.untracked(&TIMELINE_NAV).state) {
+        (TimelineNavEvent::AdvancePage { .. }, state) => {
+            matches!(state, TimelineNavState::Paging { .. })
+        }
+        (TimelineNavEvent::Tick { now }, TimelineNavState::Pulsing { until, .. }) => {
+            *now + 1e-3 >= *until
+        }
+        (
+            TimelineNavEvent::Tick { now },
+            TimelineNavState::Opening { deadline, .. } | TimelineNavState::Paging { deadline, .. },
+        ) => *now + 1e-3 >= *deadline,
+        (TimelineNavEvent::Clear, TimelineNavState::Idle) | (TimelineNavEvent::Tick { .. }, _) => {
+            false
+        }
+        _ => true,
+    };
+    if !mutates {
+        return None;
+    }
     step(&mut app.kernel.slots.get_mut(&TIMELINE_NAV).state, event)
 }
 
@@ -506,7 +525,10 @@ fn step_nav_tx(app: &mut App, event: TimelineNavEvent, tx: &mut Tx) {
 }
 
 fn clear_nav(app: &mut App) -> bool {
-    let _ = step_nav(app, TimelineNavEvent::Clear);
+    if matches!(app.kernel.slots.untracked(&TIMELINE_NAV).state, TimelineNavState::Idle) {
+        return false;
+    }
+    let _ = step(&mut app.kernel.slots.get_mut(&TIMELINE_NAV).state, TimelineNavEvent::Clear);
     true
 }
 
@@ -551,10 +573,22 @@ pub fn scroll_to_message(
     seek_in_active_session(app, SeekQuery { server, session: sid, message_id, highlight }, tx);
 }
 
+fn is_projection_partial(app: &App, sid: &str) -> bool {
+    app.transcripts.get(sid).is_some_and(|t| session_view::timeline::rows(app, t).is_partial())
+}
+
 fn seek_in_active_session(app: &mut App, target: SeekQuery, tx: &mut Tx) {
     if scroll_loaded(app, &target, tx) {
         return;
     }
+    if is_projection_partial(app, &target.session) {
+        step_nav_tx(app, TimelineNavEvent::BeginOpening { target, now: tx.clock() }, tx);
+        return;
+    }
+    seek_after_miss(app, target, tx);
+}
+
+fn seek_after_miss(app: &mut App, target: SeekQuery, tx: &mut Tx) {
     if app.live() && session_view::TimelineHost::more_above(app, &target.session) {
         let sid = target.session.clone();
         let first_msg_id = first_message_id(app, &sid);
@@ -645,6 +679,15 @@ pub(crate) fn render_anchor_state(app: &App) -> (u64, bool) {
     (anchor, slot.last_render_anchor.get() == anchor)
 }
 
+/// Like [`render_anchor_state`], reusing a caller-computed [`active_anchor_stamp`].
+pub(crate) fn render_anchor_state_with(app: &App, active_anchor: u64) -> (u64, bool) {
+    let Some(slot) = app.kernel.slots.try_untracked(&TIMELINE_NAV) else { return (0, true); };
+    if !has_render_reader(app) {
+        return (0, true);
+    }
+    (active_anchor, slot.last_render_anchor.get() == active_anchor)
+}
+
 /// Advances opening/paging/placing seeks, expires pulse highlights, and wakes render-only
 /// `Timeline.ActiveMessage()` readers when the visible anchor moves. Zero-cost when idle.
 pub fn poll(app: &mut App, tx: &mut Tx) -> bool {
@@ -700,7 +743,14 @@ pub fn poll(app: &mut App, tx: &mut Tx) -> bool {
             if current_server_session(app, &target.server, &target.session)
                 && app.transcripts.contains_key(&target.session)
             {
-                seek_in_active_session(app, target, tx);
+                if scroll_loaded(app, &target, tx) {
+                    return true;
+                }
+                if is_projection_partial(app, &target.session) {
+                    tx.wake_after(Duration::ZERO);
+                    return changed;
+                }
+                seek_after_miss(app, target, tx);
                 return true;
             }
             tx.wake_at(deadline);
@@ -715,6 +765,10 @@ pub fn poll(app: &mut App, tx: &mut Tx) -> bool {
             }
             if scroll_loaded(app, &target, tx) {
                 return true;
+            }
+            if is_projection_partial(app, &target.session) {
+                tx.wake_after(Duration::ZERO);
+                return changed;
             }
             let cur_first = first_message_id(app, &target.session);
             if cur_first != first_msg_id {

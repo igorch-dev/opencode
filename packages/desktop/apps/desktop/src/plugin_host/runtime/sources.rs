@@ -16,8 +16,12 @@ pub fn intern_origin_icons(plugin: &str, origin: &Origin) {
 }
 
 fn log_rejected_icons(plugin: &str, rejected: Vec<(String, String)>) {
+    if rejected.is_empty() {
+        return;
+    }
+    let console_push = super::sources_host::env().console_push;
     for (name, reason) in rejected {
-        crate::plugin_host::console::push(
+        console_push(
             plugin,
             rune_psychoscript::LogLevel::Warn,
             &format!("icons/{name}.svg ignored: {reason}"),
@@ -71,12 +75,15 @@ mod disk {
                     continue;
                 }
                 let Some(name) = dir.file_name().map(|n| n.to_string_lossy().into_owned()) else { continue };
-                let files = opencode_plugin_runtime::sources::read_files(&dir);
+                let files = opencode_plugin_runtime::sources::read_files_matching(
+                    &dir,
+                    |rel| rel != "locales",
+                    opencode_plugin_runtime::sources::is_script,
+                );
                 // Borrow kinds straight from the sources (no per-match `String` or per-file `Vec`),
                 // then sort + dedup before leaking so only unique names stay resident.
                 let mut kinds: Vec<&str> = files
                     .iter()
-                    .filter(|(rel, _)| opencode_plugin_runtime::sources::is_script(rel))
                     .flat_map(|(_, src)| src.split("ctx.Add").skip(1).filter_map(|rest| rest.split_once('(').map(|(k, _)| k)))
                     .filter(|k| !k.is_empty() && k.chars().all(char::is_alphanumeric))
                     .collect();
@@ -85,7 +92,6 @@ mod disk {
                 let kinds: Vec<&'static str> = kinds.into_iter().map(|k| &*Box::leak(Box::<str>::from(k))).collect();
                 let mut sigs: Vec<String> = files
                     .iter()
-                    .filter(|(rel, _)| opencode_plugin_runtime::sources::is_script(rel))
                     .flat_map(|(_, src)| extract_signals(src))
                     .collect();
                 sigs.sort_unstable();
@@ -138,7 +144,17 @@ mod disk {
         if let Some(cached) = cached {
             return cached;
         }
-        let files = opencode_plugin_runtime::sources::read_files(&root().join(plugin_id));
+        let matches_lang = |code: &str| code == lang || code == "en";
+        let is_locale = |rel: &str| {
+            rel.strip_prefix("locales/")
+                .and_then(|s| s.strip_suffix(".json"))
+                .is_some_and(|s| matches_lang(s) || s.strip_prefix("fill/").is_some_and(matches_lang))
+        };
+        let files = opencode_plugin_runtime::sources::read_files_matching(
+            &root().join(plugin_id),
+            |rel| rel == "locales" || rel == "locales/fill",
+            is_locale,
+        );
         let catalogs = opencode_plugin_runtime::catalogs::Catalogs::folder(&files);
         let text = catalogs.get(lang, key).or_else(|| catalogs.get("en", key)).map(|s| {
             let leaked: &'static str = Box::leak(s.into_owned().into_boxed_str());
@@ -193,6 +209,7 @@ impl EmbeddedBuiltin {
             hash: None,
             options: None,
             provenance: None,
+            server: None,
         }
     }
 }
@@ -277,13 +294,14 @@ pub fn scan_roots() -> Vec<(Tier, PathBuf)> {
                 tiers.push((tier, dir));
             }
         };
-        if let Some(dir) = crate::arg("--plugin-dir") {
+        let env = super::sources_host::env();
+        if let Some(dir) = (env.arg)("--plugin-dir") {
             push(Tier::Dev, PathBuf::from(dir));
         }
-        if let Some(config) = crate::dirs::config() {
+        if let Some(config) = (env.config_dir)() {
             push(Tier::Override, config.join("plugins-override"));
         }
-        if let Some(data) = crate::dirs::data() {
+        if let Some(data) = (env.data_dir)() {
             push(Tier::User, data.join("plugins"));
             if let Some(parent) = data.parent() {
                 push(Tier::User, parent.join("rune-opencode").join("plugins"));
@@ -292,7 +310,7 @@ pub fn scan_roots() -> Vec<(Tier, PathBuf)> {
         if let Some(cfg_dir) = std::env::var_os("OPENCODE_CONFIG_DIR").filter(|v| !v.is_empty()) {
             push(Tier::User, PathBuf::from(cfg_dir).join("plugins"));
         } else {
-            let home = crate::dirs::home();
+            let home = (env.home_dir)();
             if !home.is_empty() {
                 push(Tier::User, PathBuf::from(home).join(".config").join("opencode").join("plugins"));
             }
@@ -415,7 +433,7 @@ pub fn files_hash(id: &str, origin: &Origin, tier: Tier) -> Option<String> {
     // The browser plugin registers its MCP tools only on builds with an engine, so an update that
     // adds or removes the engine source invalidates its dormant contribution record.
     #[cfg(not(target_arch = "wasm32"))]
-    if id == "browser" && !browser_pane::BrowserHost::engine_configured() {
+    if id == "browser" && !(super::sources_host::env().browser_engine_configured)() {
         return Some(format!("{base}:no-engine"));
     }
     Some(base)
@@ -435,8 +453,18 @@ pub(super) fn psbc_pack_hash(id: &str) -> Option<&'static str> {
     }
 }
 
-/// The compiled `HASHES` digest of built-in `id` on `wasm32`, used to verify pre-baked records.
-#[cfg(target_arch = "wasm32")]
+/// Manifest ids of built-ins resolved from `repo_root()` in debug builds with `embed-plugins`,
+/// so `prebaked::seed` skips directory-backed built-ins and preserves their SHA-256 records.
+#[cfg(all(debug_assertions, not(disk_builtins), not(target_arch = "wasm32")))]
+pub(super) fn repo_builtin_ids() -> rustc_hash::FxHashSet<String> {
+    opencode_plugin_runtime::sources::scan(Tier::Bundled, repo_root())
+        .into_iter()
+        .map(|f| f.manifest.id)
+        .collect()
+}
+
+/// The compiled `HASHES` digest of built-in `id`, used to verify pre-baked records.
+#[cfg(any(target_arch = "wasm32", not(disk_builtins)))]
 pub(super) fn embedded_hash(id: &str) -> Option<&'static str> {
     #[cfg(disk_builtins)]
     {

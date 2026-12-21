@@ -54,6 +54,10 @@ impl MessageNavHost for App {
         self.transcripts.get(session)
     }
 
+    fn transcript_summary_version(&self, session: &str) -> Option<u64> {
+        Some(self.own_transcript_summary_version(session))
+    }
+
     fn timeline_rows(&self, session: &str) -> Option<Rc<Projection>> {
         self.transcripts.get(session).map(|t| session_view::timeline::rows(self, t))
     }
@@ -64,6 +68,10 @@ impl MessageNavHost for App {
 
     fn timeline_at_end(&self, session: &str) -> bool {
         self.timeline_fx.ends.at_end(session)
+    }
+
+    fn return_timeline_to_end(&mut self, session: &str) {
+        session_view::jump::return_to_end(self, session);
     }
 
     fn timeline_scroll_offset(&self, session: &str) -> f32 {
@@ -107,7 +115,8 @@ impl MessageNavHost for App {
     }
 
     fn announce(&mut self, words: String, region: LiveRegion) {
-        self.kernel.slots.get_mut(&crate::speech::SPEECH).say(words, region);
+        let now = *self.clock;
+        self.kernel.slots.get_mut(&crate::speech::SPEECH).say(words, region, now);
     }
 
     fn is_narrow(&self) -> bool {

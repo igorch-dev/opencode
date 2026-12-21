@@ -24,7 +24,8 @@ pub(super) use self::fetch::estimated_bytes;
 pub(crate) use self::fetch::has_pack;
 pub(crate) use self::pending::{
     PendingQueues, buffer_loading_event, cancel_loading, command_owner_before_wake,
-    extend_loading_commands, listens_loading, mcp_owner_before_wake, menu_owner_before_wake,
+    extend_loading_commands, listens_loading, loading_command_chord, mcp_owner_before_wake,
+    menu_owner_before_wake,
     queue_callback_if_loading, queue_command_if_loading, queue_link_if_loading,
     queue_mcp_if_loading, queue_menu_item_if_loading,
 };
@@ -206,7 +207,7 @@ pub(super) fn on_async_ready(
         cancel_loading(app, id, "plugin stopped loading");
         return;
     };
-    if app.plugins.disabled.contains(id) || super::lifecycle::sync::has_pending_teardown(id) {
+    if app.plugins.is_disabled(id) || super::lifecycle::sync::has_pending_teardown(id) {
         cancel_loading(app, id, "plugin disabled");
         app.plugins.list[i].life = Life::Disabled;
         crate::plugin_host::contrib::bump();
@@ -223,7 +224,7 @@ pub(super) fn on_async_ready(
         fail_pack_load(app, i, err);
     } else {
         let waiting_store =
-            !app.plugins.list[i].manifest.stores.is_empty() && !stores::answers_for(id);
+            !app.plugins.list[i].manifest.stores.is_empty() && !stores::answers_for(&app.plugins.record_key(id));
         if waiting_store || needs_pack(app, i) {
             return;
         }
