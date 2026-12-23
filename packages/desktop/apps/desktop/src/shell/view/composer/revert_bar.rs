@@ -10,7 +10,7 @@ pub(super) fn reverted_state(s: &App, is_child: bool, missing: bool, session_id:
                 s.session_untracked(id)
                     .filter(|i| i.has_revert())
                     .map(|_| {
-                        use crate::rewind::RewindHost;
+                        use opencode_feature_history::rewind::RewindHost;
                         (s.busy(id), s.rewind().busy_on(s.rewind_server(), id))
                     })
             })
